@@ -81,6 +81,20 @@ module ap68040
 	output logic        ipend_n,      // IPEND
 	output logic  [3:0] pst,          // PST3-PST0 (MC68040UM table 5-6)
 
+	// Side-band instruction-cache invalidation, for a system that keeps
+	// this processor the only bus master and so cannot snoop on the bus
+	// (tie xinv low otherwise).  A pulse drops the line at xinv_pa as a
+	// snooped write does (table 4-3), through the snooper's queue; code
+	// the front end already holds from it is fetched again.  The system
+	// presents its writes that may hit code: other masters' (DMA) and,
+	// with TS, the processor's own bus writes (a self-snoop): a store
+	// waits at WB until the queue has run, and if its line held code,
+	// everything after the storing instruction is fetched again -- so a
+	// store into code runs as new code without CINV/CPUSH, which the
+	// 68040 does not promise (4.5).  One push per clock.
+	input  logic        xinv,
+	input  logic [31:0] xinv_pa,
+
 	// debug / test
 	output logic [31:0] dbg_pc,
 	output logic        dbg_retire,
@@ -222,7 +236,8 @@ ap68040_snoop snoop (
 	.dc_req(sn_req), .dc_pa(sn_pa), .dc_look(sn_look), .dc_hit(sn_hit),
 	.dc_dirty(sn_dirty), .dc_line(sn_line), .dc_inv(sn_inv), .dc_wr(sn_wr),
 	.dc_wbe(sn_wbe), .dc_wword(sn_wword),
-	.ic_req(sn_ic), .ic_pa(sn_ic_pa), .ic_all(sn_ic_all), .ic_done(sn_ic_done)
+	.ic_req(sn_ic), .ic_pa(sn_ic_pa), .ic_all(sn_ic_all), .ic_done(sn_ic_done),
+	.xinv(xinv), .xinv_pa(xinv_pa)
 );
 
 assign d_o  = sn_d_oe ? sn_d_o : b_d_o;
@@ -333,6 +348,7 @@ ap68040_dmu #(.DC1_ATC(DC1_ATC)) dmu (
 	.b_gnt(b_gnt[0]), .b_done(b_done[0]), .b_err(b_err[0]), .b_drop(b_drop),
 	.b_rvalid(b_rvalid && b_rclient == 1'b0), .b_rdata(b_rdata), .b_rbeat(b_rbeat),
 	.b_ravec(b_ravec), .b_rtci(b_rtci),
+	.ic_pend(sn_ic),
 	.sn_req(sn_req), .sn_pa(sn_pa), .sn_look(sn_look), .sn_hit(sn_hit),
 	.sn_dirty(sn_dirty), .sn_line(sn_line), .sn_inv(sn_inv), .sn_wr(sn_wr),
 	.sn_wbe(sn_wbe), .sn_wword(sn_wword)

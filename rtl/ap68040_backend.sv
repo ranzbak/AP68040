@@ -1912,6 +1912,25 @@ dc1_a1  <= ag_s.agop ? ag1_val :
 		if (adv_ex || kill_now) begin ex_ph <= 1'b0; ex_pb <= 1'b0; end
 
 		//------------------------------------------------------------------
+		// a snoop dropped code while a store waits at WB (the DMU holds a
+		// bus store there until the instruction-cache invalidations queued
+		// with it have run: the system's self-snoop, ap68040.sv xinv).
+		// The instructions after the storing one may have been fetched
+		// from the old line and be past AG already (snp_pend reaches only
+		// AG): all of them are fetched again, as for a store into the code
+		// just ahead -- at this uop if it is the instruction's last, else
+		// at its last (smc_pend).  WB is holding, so EX -> WB is not
+		// writing these this cycle.
+		//------------------------------------------------------------------
+		if (sn_ihit && wb_v && wb_st && !wb_is_exc && !adv_wb && !flush) begin
+			if (wb_u.last) begin
+				wb_redir  <= 1'b1;
+				wb_eredir <= 1'b0;     // (the front end is turned round again)
+			end
+			else smc_pend <= 1'b1;
+		end
+
+		//------------------------------------------------------------------
 		// EX -> WB
 		//------------------------------------------------------------------
 		if (adv_ex) begin

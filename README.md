@@ -49,6 +49,11 @@ its benches in `tb_old/`, as a reference.
     cache is bypassed and left alone; reset leaves the caches alone.
   * Both caches snoop SC 01/10 transfers of another master as in
     MC68040UM tables 4-3/4-4.
+  * A system that keeps the core the only bus master can invalidate
+    instruction-cache lines through a side-band port (`xinv`), with
+    other masters' writes and its self-snoop of the core's own bus
+    writes: a store into cached code then runs as new code without
+    CINV/CPUSH (tb/asm/t_xinv.s).
 * MMU:
   * 64-entry 4-way instruction and data ATCs.
   * A hardware table walk with 4 KB and 8 KB pages and indirect
@@ -84,6 +89,11 @@ JTAG.
 * Bidirectional pins are split into `_i`/`_o`/`_oe`.
 * `a_i`, `ts_n_i`, `rw_n_i`, `siz_i` and `tt_i` are the bus as another
   master drives it, for snooping.
+* `xinv`/`xinv_pa`: drop the instruction-cache line at `xinv_pa` (one
+  push a clock); tie `xinv` low when the bus is snooped instead.  A
+  self-snoop must be presented no later than the write's TS: the core
+  holds a bus store at WB until the queued invalidations have run, and
+  refetches after the storing instruction if one dropped code.
 * Parameters: `FPU_REVISION` ($41), `FPU_PIPE` (0), `LOOP_PRED` (0),
   `EARLY_RES` (0), `DC1_ATC` (0), `SKID` (0), `DIV_STEPS` (2); their
   costs are in doc/STATUS.md.

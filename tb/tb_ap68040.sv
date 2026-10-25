@@ -69,6 +69,14 @@
 //   $F2E4 long  (read) Bcc/DBcc mispredicted in EX (write 0 clears)      //
 //   $F2E8 long  (read) the core's options: bit 0 the loop exit predictor  //
 //               (t_loops checks its predictions only when it is there)    //
+//   $F2FC word  the side-band I-cache invalidation (xinv, t_xinv): bit 0 //
+//               every processor write transfer drives it with its address//
+//               as TS is asserted (a bridge's self-snoop); bit 1 a poke   //
+//               drives it a clock after the poke lands; bit 2 a poke      //
+//               writes four lines $10 apart on consecutive clocks; bits  //
+//               15:8 the clocks a poke waits before it lands              //
+//   $F2F4 long  poke data;  $F2F0 long  poke: memory at the written       //
+//               address = the data, behind the processor's back (DMA)     //
 //   $F164 word  (read) interrupts accepted on an IPEND claim alone: at   //
 //               or below the boundary mask, after the request qualified   //
 //               against an earlier, lower mask                            //
@@ -127,6 +135,10 @@ function automatic logic rs_valid(input logic [31:0] v, input logic [5:0] k);
 	a = {8'd0, k, 2'b00};
 	rs_valid = (v == 32'd0) || (v[15:0] == (a ^ 16'h5A5A)) || (v[15:0] == (a ^ 16'hA5A5));
 endfunction
+
+// the side-band instruction-cache invalidation ($F2F0-$F2FC, below)
+logic        xinv_v;
+logic [31:0] xinv_pa;
 
 // pins the program drives through $F2C0, and the status pins
 logic  [1:0] pins_r;
@@ -190,6 +202,7 @@ ap68040 #(.FPU_PIPE(`AP_FPU_PIPE), .LOOP_PRED(`AP_LOOP_PRED), .EARLY_RES(`AP_EAR
 	.tci_n(tci_n), .tbi_n(tbi_n), .ipl_n(~ipl_sk), .avec_n(avec_n),
 	.br_n(br_n), .bg_n(am_bg_n), .bb_n_i((bb_oe ? bb_n_o : 1'b1) & am_bb_n),
 	.bb_n_o(bb_n_o), .bb_oe(bb_oe), .rsto_n(rsto_n),
+	.xinv(xinv_v), .xinv_pa(xinv_pa),
 	.dbg_pc(dbg_pc), .dbg_retire(dbg_retire), .dbg_halted(dbg_halted),
 	.dbg_vbr(), .dbg_cacr(), .dbg_cmaint(), .dbg_fe(), .dbg_pev(pev)
 );
@@ -741,6 +754,48 @@ always_ff @(posedge clk)
 			mem.mem[{itci_a[15:4], 2'd1}] <= {8'h70, itci_n + 8'd1, mem.mem[{itci_a[15:4], 2'd1}][15:0]};
 		end
 	end
+// $F2F0-$F2FC: the side-band instruction-cache invalidation a system
+// without bus snooping drives (rtl/soc/ap68040_minimig.sv): a DMA-style
+// poke behind the processor's back, and the processor's own bus writes
+// (self-snoop, presented with TS).  The poke waits a clock for a
+// self-snoop, so the two never share the port's one push per clock.
+logic        xi_self, xi_dma, xi_four;
+logic [31:0] xi_pdata, xi_paddr;
+logic  [2:0] xi_pcnt;
+logic  [7:0] xi_pdly, xi_pwait;   // a poke lands this many clocks late
+logic        xi_dv;           // the poke's xinv, a clock after it lands
+logic [31:0] xi_dpa;
+wire         xi_sv  = xi_self && a_oe && !ts_n && !rw_n && tt == 2'd0 && !am_drive;
+assign       xinv_v  = xi_sv || xi_dv;
+assign       xinv_pa = xi_sv ? a_o : xi_dpa;
+always_ff @(posedge clk)
+	if (!rsti_n) begin
+		xi_self <= 1'b0; xi_dma <= 1'b0; xi_four <= 1'b0;
+		xi_pdata <= '0; xi_paddr <= '0; xi_pcnt <= '0; xi_dv <= 1'b0; xi_dpa <= '0;
+		xi_pdly <= '0; xi_pwait <= '0;
+	end
+	else begin
+		if (!xi_sv) xi_dv <= 1'b0;
+		if (ev && !ev_rd && !ev_err && ev_tt == 2'd0 && !am_drive) begin
+			if (ev_addr[15:0] == 16'hF2FC)
+				{xi_pdly, xi_four, xi_dma, xi_self} <= {ev_data[31:24], ev_data[18:16]};   // (a word at $F2FC: D31-D16)
+			if (ev_addr[15:0] == 16'hF2F4) xi_pdata <= ev_data;
+			if (ev_addr[15:0] == 16'hF2F0) begin
+				xi_paddr <= ev_data;
+				xi_pcnt  <= xi_four ? 3'd4 : 3'd1;
+				xi_pwait <= xi_pdly;
+			end
+		end
+		if (xi_pwait != 8'd0) xi_pwait <= xi_pwait - 8'd1;
+		else if (xi_pcnt != 3'd0 && !xi_sv) begin
+			mem.mem[xi_paddr[19:2]] <= xi_pdata;
+			xi_dv    <= xi_dma;
+			xi_dpa   <= xi_paddr;
+			xi_paddr <= xi_paddr + 32'h10;
+			xi_pcnt  <= xi_pcnt - 3'd1;
+		end
+	end
+
 // $F15E: a one-shot TEA on the next data read of the long word at the
 // written address (spent by it)
 logic        dtea_arm;

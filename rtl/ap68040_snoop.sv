@@ -18,7 +18,8 @@
 //                                                                          //
 // The instruction cache drops a matching line for an SC = 10 read and     //
 // for any snooped write (table 4-3).  SC = 00 and 11, and TT = 2 or 3,    //
-// are not snooped.                                                        //
+// are not snooped.  The system's side-band invalidations (xinv, for a     //
+// system that cannot snoop on the bus) join the same queue.               //
 //                                                                          //
 // MI (memory inhibit) is asserted whenever another master owns the bus,  //
 // except while the memory is allowed to answer the current transfer: it  //
@@ -78,7 +79,12 @@ module ap68040_snoop
 	output logic        ic_req,
 	output logic [31:0] ic_pa,
 	output logic        ic_all,         // ... or every line (queue overflow)
-	input  logic        ic_done
+	input  logic        ic_done,
+
+	// the system's side-band invalidation (ap68040.sv): a line address,
+	// any clock, ours or another master's bus
+	input  logic        xinv,
+	input  logic [31:0] xinv_pa
 );
 
 typedef enum logic [2:0] {
@@ -279,25 +285,31 @@ always_ff @(posedge clk) begin
 			end
 		end
 
-		// the instruction cache: an invalidating read, or any write
+		// the instruction cache: an invalidating read, or any write; then
+		// the side-band invalidation
 		begin
-			logic        v0, a0, v1, ov, push;
-			logic [27:0] l0, l1, nl;
+			logic        v0, a0, v1, ov;
+			logic [27:0] l0, l1;
+			logic        push [2];
+			logic [27:0] nl [2];
 			v0 = ic_req; a0 = ic_all; l0 = ic_pa[31:4];
 			v1 = iq_v1;  ov = iq_all; l1 = iq_l1;
-			nl = a_i[31:4];
-			push = start && snoopen && (!rw_n_i || sc == 2'b10);
+			push[0] = start && snoopen && (!rw_n_i || sc == 2'b10);
+			nl[0]   = a_i[31:4];
+			push[1] = xinv;
+			nl[1]   = xinv_pa[31:4];
 			if (ic_done) begin
 				// the head is done: the second entry moves up
 				v0 = v1 || ov; a0 = ov; l0 = l1;
 				v1 = 1'b0; ov = 1'b0;
 			end
-			if (push) begin
-				if (!v0) begin v0 = 1'b1; a0 = 1'b0; l0 = nl; end
-				else if (a0 || l0 == nl || ov || (v1 && l1 == nl)) ;   // covered
-				else if (!v1) begin v1 = 1'b1; l1 = nl; end
-				else ov = 1'b1;
-			end
+			for (int k = 0; k < 2; k++)
+				if (push[k]) begin
+					if (!v0) begin v0 = 1'b1; a0 = 1'b0; l0 = nl[k]; end
+					else if (a0 || l0 == nl[k] || ov || (v1 && l1 == nl[k])) ;   // covered
+					else if (!v1) begin v1 = 1'b1; l1 = nl[k]; end
+					else ov = 1'b1;
+				end
 			ic_req <= v0; ic_all <= a0; ic_pa <= {l0, 4'd0};
 			iq_v1  <= v1; iq_all <= ov; iq_l1 <= l1;
 		end

@@ -162,6 +162,7 @@ module ap68040_dmu
 	input  logic        b_rtci,
 
 	// bus snooper
+	input  logic        ic_pend,        // instruction-cache invalidations are queued (the snooper's)
 	input  logic        sn_req,         // level: the snooper wants the cache
 	input  logic [31:0] sn_pa,
 	output logic        sn_look,        // pulse: sn_hit/sn_dirty/sn_line valid
@@ -946,9 +947,12 @@ always_ff @(posedge clk)
 	else if (dm_s1 && dc2_slow) s1_rep <= 1'b1;
 
 // store ready: the fast store answers in its own WB cycle (the engine's
-// stores through the registered pulse)
+// stores through the registered pulse, once the instruction-cache
+// invalidations queued meanwhile have run: a system's self-snoop of the
+// store is among them, and the back end refetches after the store if it
+// dropped code -- see ap68040.sv xinv)
 logic st_rdy_r, st_fault_r;
-assign st_rdy   = st_rdy_r || (wb_fast && !sn_frz) || (wfs_p1 && m4.x1.hit && !sn_frz);
+assign st_rdy   = (st_rdy_r && !ic_pend) || (wb_fast && !sn_frz) || (wfs_p1 && m4.x1.hit && !sn_frz);
 assign st_fault = st_rdy_r && st_fault_r;
 
 // a failed line fill: the long words of the line the access needs (this
