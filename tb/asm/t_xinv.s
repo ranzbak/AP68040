@@ -36,6 +36,10 @@
 ;      the store's runs after its bus write is done, and the store must
 ;      wait for it at WB (the DMU holds it) -- as it must for a line fill
 ;      that holds the queue (the fetch takes no invalidation in one)
+;   8  reset: a line cached, memory changed behind it, the bench resets
+;      the processor; with the instruction cache enabled again and no
+;      CINV, the old line runs (the 68040, 4.1-4.2) -- or with RST_ICINV
+;      (the bench's $F2E8 bit 1) the new code
 
 FAILREG	equ	$F100
 DONEREG	equ	$F102
@@ -45,6 +49,10 @@ XICTL	equ	$F2FC
 STUB	equ	$5000		; far from the code below: no SMC redirect
 STUB2	equ	$5400
 STUB4	equ	$5800		; four routines, $10 apart
+STUB8	equ	$5C00
+HALTCNT	equ	$F15A		; resets so far
+TRESET	equ	$F168		; reset the processor this many clocks later
+OPTS	equ	$F2E8		; the core's options: bit 1 RST_ICINV
 
 failt	macro
 	move.w	#\1,d7
@@ -78,6 +86,8 @@ call	macro
 
 	org	$400
 start:
+	move.w	(HALTCNT).l,d0
+	bne	phase1
 	move.l	#$00008000,d0	; IE only: stores go to the bus
 	movec	d0,cacr
 	move.l	#$70014E75,(STUB).l	; moveq #1,d0 ; rts
@@ -182,8 +192,31 @@ start:
 	bne	.f7
 	add.l	#$00010000,d1
 	dbra	d5,.l7
-	bra	done
+	bra	.t8
 .f7:	failt	7
+
+;------------------------------------------------------------- 8 reset
+.t8:	move.w	#0,(XICTL).l		; nothing invalidates now
+	move.l	#$70014E75,(STUB8).l
+	cinva	ic
+	call	STUB8,1,8
+	move.l	#$70084E75,(STUB8).l	; memory changes under the line
+	call	STUB8,1,8		; (the line is cached)
+	move.w	#40,(TRESET).l
+	bra.s	*
+
+phase1:
+	move.l	#$00008000,d0		; the cache on again, no CINV
+	movec	d0,cacr
+	moveq	#0,d0
+	jsr	(STUB8).l
+	moveq	#1,d1			; the old line ...
+	btst	#1,(OPTS+3).l
+	beq.s	.p1
+	moveq	#8,d1			; ... or with RST_ICINV the new code
+.p1:	cmp.l	d1,d0
+	beq	done
+	failt	8
 
 done:
 	move.w	#0,(XICTL).l

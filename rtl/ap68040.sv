@@ -32,7 +32,11 @@ module ap68040
 	// three on (AP_S1C) so the regression still covers the loads.
 	parameter logic [2:0] S1_CLASSES   = 3'b011,
 	parameter logic [3:0] S1_LDMASK    = 4'b1111, // ... the loads: {TST, ALU, MOVEA.L, MOVE} (a debug switch)
-	parameter bit         S1_LDTK      = 1       // ... a load companion at a BTB-taken target (a debug switch)
+	parameter bit         S1_LDTK      = 1,      // ... a load companion at a BTB-taken target (a debug switch)
+	// reset invalidates the instruction cache (the 68040 leaves both
+	// caches alone, MC68040UM 4.1-4.2): for a system whose code memory can
+	// change while the processor is held in reset
+	parameter bit         RST_ICINV    = 0
 )(
 
 	input  logic        clk,
@@ -392,7 +396,7 @@ logic  [1:0] rq_n;
 dinst_t      rq0, rq1;
 logic        rq_pop, rq_pop_e;
 
-ap68040_fetch #(.BTIC(BTIC), .S1_CLASSES(S1_CLASSES), .S1_LDMASK(S1_LDMASK)) fetch (
+ap68040_fetch #(.BTIC(BTIC), .S1_CLASSES(S1_CLASSES), .S1_LDMASK(S1_LDMASK), .RST_ICINV(RST_ICINV)) fetch (
 	.clk(clk), .nreset(nreset),
 	.redir_v(redir_v), .redir_pc(redir_pc),
 	.d_redir_v(d_redir_v), .d_redir_pc(d_redir_pc),

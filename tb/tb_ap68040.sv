@@ -68,7 +68,8 @@
 //               took between the two parts (the DMU's fallback)          //
 //   $F2E4 long  (read) Bcc/DBcc mispredicted in EX (write 0 clears)      //
 //   $F2E8 long  (read) the core's options: bit 0 the loop exit predictor  //
-//               (t_loops checks its predictions only when it is there)    //
+//               (t_loops checks its predictions only when it is there),   //
+//               bit 1 RST_ICINV (t_xinv)                                   //
 //   $F2FC word  the side-band I-cache invalidation (xinv, t_xinv): bit 0 //
 //               every processor write transfer drives it with its address//
 //               as TS is asserted (a bridge's self-snoop); bit 1 a poke   //
@@ -187,8 +188,11 @@ assign       ta_n     = slv_ta_n & (cpu_ta_oe ? cpu_ta_n : 1'b1);
 `ifndef AP_S1C
 `define AP_S1C 3'b111
 `endif
+`ifndef AP_RSTINV
+`define AP_RSTINV 0
+`endif
 ap68040 #(.FPU_PIPE(`AP_FPU_PIPE), .LOOP_PRED(`AP_LOOP_PRED), .EARLY_RES(`AP_EARLY_RES),
-          .SKID(`AP_SKID), .DC1_ATC(`AP_DC1_ATC), .DUAL(`AP_DUAL), .BTIC(`AP_BTIC), .S1_CLASSES(`AP_S1C)) dut (
+          .SKID(`AP_SKID), .DC1_ATC(`AP_DC1_ATC), .DUAL(`AP_DUAL), .BTIC(`AP_BTIC), .S1_CLASSES(`AP_S1C), .RST_ICINV(`AP_RSTINV)) dut (
 	.clk(clk), .bclk_en(bclk_en), .rsti_n(rsti_n),
 	.a_o(a_o), .a_oe(a_oe),
 	.a_i(bus_a), .ts_n_i(am_drive ? am_ts_n : 1'b1), .rw_n_i(bus_rw_n), .siz_i(bus_siz),
@@ -705,7 +709,7 @@ always_ff @(posedge clk) begin
 	    !dut.be.kill_now)
 		mem.mem[16'hF2E4 >> 2] <= mem.mem[16'hF2E4 >> 2] + 32'd1;
 	// the core's options, for the programs that check what they do
-	mem.mem[16'hF2E8 >> 2] <= {31'd0, 1'(`AP_LOOP_PRED)};
+	mem.mem[16'hF2E8 >> 2] <= {30'd0, 1'(`AP_RSTINV), 1'(`AP_LOOP_PRED)};
 	// $F178: a device register that counts its reads -- each read returns
 	// the count so far, then the count goes up -- so a read on a path the
 	// core discards (a mispredicted branch) shows as a skipped value

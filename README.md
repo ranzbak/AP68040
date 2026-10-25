@@ -94,6 +94,9 @@ JTAG.
   self-snoop must be presented no later than the write's TS: the core
   holds a bus store at WB until the queued invalidations have run, and
   refetches after the storing instruction if one dropped code.
+* `RST_ICINV` (0): 1 invalidates the instruction cache as reset ends,
+  for a system whose code memory can change while the core is held in
+  reset (the 68040 leaves the caches alone, MC68040UM 4.1-4.2).
 * Parameters: `FPU_REVISION` ($41), `FPU_PIPE` (0), `LOOP_PRED` (0),
   `EARLY_RES` (0), `DC1_ATC` (0), `SKID` (0), `DIV_STEPS` (2); their
   costs are in doc/STATUS.md.

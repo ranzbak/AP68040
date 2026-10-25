@@ -69,7 +69,8 @@ module ap68040_fetch
 #(
 	parameter bit BTIC = 1,         // the BTB entries' target words
 	parameter logic [2:0] S1_CLASSES = 3'b111,  // second-slot classes marked: {load, An, Dn}
-	parameter logic [3:0] S1_LDMASK  = 4'b1111  // ... of the loads: {TST (Ay), ALU (Ay),Dx, MOVEA.L (Ay),Ax, MOVE (Ay),Dx}
+	parameter logic [3:0] S1_LDMASK  = 4'b1111, // ... of the loads: {TST (Ay), ALU (Ay),Dx, MOVEA.L (Ay),Ax, MOVE (Ay),Dx}
+	parameter bit RST_ICINV = 0     // reset invalidates every line (a sweep as reset ends; the 68040 leaves them, 4.1-4.2)
 )(
 	input  logic        clk,
 	input  logic        nreset,
@@ -645,10 +646,14 @@ always_ff @(posedge clk) begin
 		c_we  <= 1'b0; c_waddr <= '0; c_wway <= '0; c_wtag <= '0;
 		rr    <= '0;
 		// (reset leaves the cache alone, 5.3: its valid bits have their
-		// power-up values from their initial blocks)
-		inv_busy <= 1'b0; inv_hold <= 1'b0; inv_ph <= 1'b0; inv_i <= '0;
+		// power-up values from their initial blocks -- unless RST_ICINV:
+		// then every line is invalidated by the sweep, which runs as reset
+		// ends and holds the first fetch until it is done; a system whose
+		// code memory may change while the processor is held in reset, as
+		// a Minimig loading a ROM, takes this)
+		inv_busy <= RST_ICINV; inv_hold <= 1'b0; inv_ph <= 1'b0; inv_i <= '0;
 		inv_sn <= 1'b0; inv_scope <= 2'd3; inv_pa <= '0; inv_lbh <= 1'b0;
-		inv_rst <= 1'b0;
+		inv_rst <= RST_ICINV;
 		sn_ihit <= 1'b0;
 		ic_inv_done <= 1'b0;
 		sn_inv_done <= 1'b0;
