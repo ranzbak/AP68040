@@ -1228,10 +1228,13 @@ always_ff @(posedge clk)
 		         dut.be.wb_st, dut.be.wb_exc, dut.be.wb_redir, dut.be.wb_redir_pc);
 
 // Interrupt invariants.  tb_qual models the IPEND claims from the core's
-// synchronized level and its SR alone: level L is claimed once it is the
-// visible level and beats the mask, until the level falls below L (the
-// device let go) or an acceptance at L consumes it.  A level hidden behind
-// a higher request holds no claim of its own.
+// synchronized level and the mask in force at the boundary (an SR write
+// committing counts already): level L is claimed once it is the visible
+// level and beats that mask, until the level falls below L (the device let
+// go), an acceptance at L consumes it, or a boundary passes without taking
+// it -- a claim binds the next boundary only, never a later one inside a
+// section a raised mask closes (t_ipendmask).  A level hidden behind a
+// higher request holds no claim of its own.
 logic [6:1] tb_qual;
 logic [15:0] ipl_idle_for;
 logic [15:0] ipend_takes;
@@ -1244,7 +1247,7 @@ always_ff @(posedge clk) begin
 	end
 	else begin
 		for (int l = 1; l <= 6; l++) begin
-			if (dut.be.ipl_q < 3'(l))
+			if (dut.be.ipl_q < 3'(l) || (dut.be.wb_bound && !dut.be.take_irq))
 				tb_qual[l] <= 1'b0;
 			else if (dut.be.ipl_q == 3'(l) && 3'(l) > ((dut.be.wb_commit && dut.be.wb_sr_we) ?
 			                                            dut.be.wb_sr_new[10:8] : dut.be.sr_r[10:8]))

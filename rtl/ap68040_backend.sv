@@ -1452,8 +1452,10 @@ logic  [2:0] irq_lvl_r;       // level being acknowledged
 // to SR, RTE, ANDI/ORI/EORI to SR) decides with its new mask, so a request
 // it unmasks is taken at that very boundary (cputest irq/all).  A request
 // that already beat the mask holds IPEND (ipend_r) and is taken at the next
-// boundary although the instruction raises the mask; IPEND lasts only while
-// the request is held at that level or above.
+// boundary although the instruction there raises the mask; IPEND lasts only
+// while the request is held at that level or above, and only to that
+// boundary (below: never at a later one, inside the section the raised
+// mask closes -- t_ipendmask).
 logic        ipend_r;
 logic  [2:0] ipend_lvl;
 wire  [2:0]  irq_mask = (wb_v && wb_sr_we && wb_ok) ? wb_sr_new[10:8] : sr_r[10:8];
@@ -1827,7 +1829,11 @@ always_ff @(posedge clk) begin
 		end
 
 		ipl_q <= ipl;
-		if (ipl_q == 3'd0 || ipl_q == 3'd7 || (ipend_r && ipl_q < ipend_lvl))
+		// a claim lasts to the next boundary only: one that does not take
+		// it (cm_block) drops it, and irq_pend's comparison decides after
+		// (AP68060 86f6b9a: exec's dispatcher, IDE tasks lost)
+		if (ipl_q == 3'd0 || ipl_q == 3'd7 || (ipend_r && ipl_q < ipend_lvl) ||
+		    (wb_bound && !take_irq))
 			ipend_r <= 1'b0;
 		// against the mask in force: on the cycle an SR write commits, sr_r
 		// still holds the old mask, and a request rising then must not
