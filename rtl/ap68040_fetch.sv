@@ -1155,6 +1155,13 @@ qpc_r <= cfl ? {tq[0], 1'b0} + {30'd0, consume_t, 1'b0} : qpc_r + {28'd0, consum
 			$display("FAIL: fetch: a valid write at set %0d, the second copy read at %0d", iw_set, ivo_ra);
 			$finish;
 		end
+		// the tag RAM's write (this edge) meets an invalid way that no
+		// valid write sets at this edge: an F0 read now (the old tag) never
+		// pairs with a valid bit in F1 (the hazard AP68060 6ad7c16 fixed)
+		if (c_we && (iv[c_waddr][c_wway] || (iw_v && iw_m[c_wway] && iw_set == c_waddr))) begin
+			$display("FAIL: fetch: a tag write at set %0d way %0d meets its valid bit", c_waddr, c_wway);
+			$finish;
+		end
 		// synthesis translate_on
 	end
 end
