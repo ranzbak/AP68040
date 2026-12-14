@@ -70,7 +70,8 @@ module ap68040_fetch
 	parameter bit BTIC = 1,         // the BTB entries' target words
 	parameter logic [2:0] S1_CLASSES = 3'b111,  // second-slot classes marked: {load, An, Dn}
 	parameter logic [3:0] S1_LDMASK  = 4'b1111, // ... of the loads: {TST (Ay), ALU (Ay),Dx, MOVEA.L (Ay),Ax, MOVE (Ay),Dx}
-	parameter bit RST_ICINV = 0     // reset invalidates every line (a sweep as reset ends; the 68040 leaves them, 4.1-4.2)
+	parameter bit RST_ICINV = 0,    // reset invalidates every line (a sweep as reset ends; the 68040 leaves them, 4.1-4.2)
+	parameter bit DEBUG = 0         // the debug outputs' logic (0: they stay at zero)
 )(
 	input  logic        clk,
 	input  logic        nreset,
@@ -97,6 +98,8 @@ module ap68040_fetch
 	output logic  [7:0] win_bt,       // ... ends a branch the BTB took
 	output logic  [7:0] win_s1,       // ... is a second-slot operation word (s1_dec)
 	output logic [31:0] bt_tgt,       // the target of the first such word
+	output logic        dbg_btgo,     // debug: the BTB steers the fetch (a predicted taken branch)
+	output logic [31:0] dbg_btpc,     // ... to there
 	output pd_t         pd0,          // predecode of win[0]
 	output pd_t         pd0_n,        // ... as it will be next cycle
 	output logic  [3:0] qcnt,         // words available in win (0..8)
@@ -566,6 +569,9 @@ wire tw_fill = BTIC && pf_v && f1_deliver && f1_pc[31:1] == pf_t && !btb_hit && 
 wire [5:0] inflight0 = (f1_v ? 6'd2 : 6'd0) + {4'd0, f2_n} + {4'd0, f3_n};
 wire [5:0] inflight  = inflight0 + (tj_v ? 6'd2 : 6'd0);
 // the target FIFO cannot overflow: count the flagged words on their way
+// (debug: the BTB's redirect as F1 delivers, its target as below)
+assign dbg_btgo = DEBUG && f1_deliver && f1_bt && !(f1_bkind == 2'd2 && fras_n == 4'd0);
+assign dbg_btpc = DEBUG ? {((f1_bkind == 2'd2) ? fras[fras_tp] : f1_btgt), 1'b0} : 32'd0;
 wire       bt_room  = ({1'b0, tq_n} + {3'd0, f1_v && f1_bt} + {3'd0, |f2_b} + {3'd0, |f3_b}) < 4'd4;
 wire       room     = {1'b0, cnt} + inflight <= 6'(QN - 2);
 // target words wait for room as a fetch would (F0 waits behind them)

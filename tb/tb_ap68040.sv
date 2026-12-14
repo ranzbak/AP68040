@@ -64,6 +64,8 @@
 //   $F2C4 word  random snoop traffic from the alternate master: bit 15    //
 //               on, bits 7:0 bus clocks between transfers (see t_snstress)//
 //               bit 14: instead, SC 01 long writes to $D014 only          //
+//               bit 13: hold the bus a random 0-31 bus clocks before each //
+//               transfer (t_snkill)                                       //
 //   $F2E0 long  (read) split copyback stores whose second line a snoop    //
 //               took between the two parts (the DMU's fallback)          //
 //   $F2E4 long  (read) Bcc/DBcc mispredicted in EX (write 0 clears)      //
@@ -78,6 +80,8 @@
 //               15:8 the clocks a poke waits before it lands              //
 //   $F2F4 long  poke data;  $F2F0 long  poke: memory at the written       //
 //               address = the data, behind the processor's back (DMA)     //
+//   $F2EC long  (read) kills that landed while the DMU's engine sat in    //
+//               E_S_START frozen by a snoop (t_snkill, write 0 clears)    //
 //   $F164 word  (read) interrupts accepted on an IPEND claim alone: at   //
 //               or below the boundary mask, after the request qualified   //
 //               against an earlier, lower mask                            //
@@ -123,6 +127,7 @@ logic        dbg_retire, dbg_halted;
 // at $A000 (SC 01: they must never go backwards) and reads/writes of the
 // shared words at $B000 (each value names its writer and address)
 logic        rs_en, rs_split;
+logic        rs_rhold;             // hold the bus 0-31 bus clocks before each transfer
 int          fb_cnt;
 logic  [7:0] rs_gap, rs_cnt;
 logic  [2:0] rs_op;
@@ -191,8 +196,50 @@ assign       ta_n     = slv_ta_n & (cpu_ta_oe ? cpu_ta_n : 1'b1);
 `ifndef AP_RSTINV
 `define AP_RSTINV 0
 `endif
+// the interrupt acknowledge tests (audit_iack_*): +audit_ivec=N supplies
+// vector N instead of an autovector, +audit_iacktea ends the IACK in TEA
+// (spurious); +audit_exc logs every exception entry
+int   audit_ivec;
+logic audit_iacktea;
+initial begin
+	if (!$value$plusargs("audit_ivec=%d", audit_ivec)) audit_ivec = 0;
+	audit_iacktea = $test$plusargs("audit_iacktea");
+end
+// the debug outputs (the exception's start, vector, stacked PC): with
+// +audit_dbgvec=N the run passes only if the debug interface reported
+// vector N (an interrupt: the one its IACK resolved, not the provisional
+// autovector) and no other interrupt vector
+logic        dbg_xgo;
+logic  [7:0] dbg_xvec;
+logic [31:0] dbg_xpc;
+// +audit_fe: every front-end event (the debug outputs: 1 back-end
+// redirect, 2 decoder redirect, 3 BTB, 4 flush at an exception entry,
+// 5 handler fetch) with the cycle and the PC in WB
+logic  [2:0] dbg_ev;
+logic [31:0] dbg_evpc;
+always @(posedge clk) if ($test$plusargs("audit_fe") && dbg_ev != 3'd0)
+	$display("FE %0d %s %08h (wb pc %08h)", cycles, dbg_ev == 3'd1 ? "BE-redirect" : dbg_ev == 3'd2 ? "D1-redirect" :
+	         dbg_ev == 3'd3 ? "BTB" : dbg_ev == 3'd4 ? "exc-flush" : "handler-fetch", dbg_evpc, dbg_pc);
+// (dbg_retire is registered at the commit: the committed uop's PC is the
+// previous cycle's dbg_pc)
+logic [15:0] dbg_rinfo;
+logic [31:0] dbg_pc_d;
+always @(posedge clk) dbg_pc_d <= dbg_pc;
+always @(posedge clk) if ($test$plusargs("audit_fe") && dbg_retire)
+	$display("RT %0d %08h exc=%02h exr=%b first=%b last=%b", cycles, dbg_pc_d,
+	         dbg_rinfo[15:8], dbg_rinfo[7], dbg_rinfo[6], dbg_rinfo[5]);
+int          audit_dbgvec, dbgvec_hit = 0, dbgvec_bad = 0;
+initial if (!$value$plusargs("audit_dbgvec=%d", audit_dbgvec)) audit_dbgvec = -1;
+always @(posedge clk) if (audit_dbgvec >= 0 && dbg_xgo) begin
+	if (dbg_xvec == 8'(audit_dbgvec)) dbgvec_hit++;
+	else if ((dbg_xvec >= 8'd24 && dbg_xvec < 8'd32) || dbg_xvec >= 8'd64) begin   // an interrupt's vectors
+		dbgvec_bad++;
+		$display("FAIL: debug interface reported vector %0d (pc=%h), expected %0d", dbg_xvec, dbg_xpc, audit_dbgvec);
+	end
+end
 ap68040 #(.FPU_PIPE(`AP_FPU_PIPE), .LOOP_PRED(`AP_LOOP_PRED), .EARLY_RES(`AP_EARLY_RES),
-          .SKID(`AP_SKID), .DC1_ATC(`AP_DC1_ATC), .DUAL(`AP_DUAL), .BTIC(`AP_BTIC), .S1_CLASSES(`AP_S1C), .RST_ICINV(`AP_RSTINV)) dut (
+          .SKID(`AP_SKID), .DC1_ATC(`AP_DC1_ATC), .DUAL(`AP_DUAL), .BTIC(`AP_BTIC), .S1_CLASSES(`AP_S1C), .RST_ICINV(`AP_RSTINV),
+          .DEBUG(1)) dut (
 	.clk(clk), .bclk_en(bclk_en), .rsti_n(rsti_n),
 	.a_o(a_o), .a_oe(a_oe),
 	.a_i(bus_a), .ts_n_i(am_drive ? am_ts_n : 1'b1), .rw_n_i(bus_rw_n), .siz_i(bus_siz),
@@ -207,7 +254,7 @@ ap68040 #(.FPU_PIPE(`AP_FPU_PIPE), .LOOP_PRED(`AP_LOOP_PRED), .EARLY_RES(`AP_EAR
 	.br_n(br_n), .bg_n(am_bg_n), .bb_n_i((bb_oe ? bb_n_o : 1'b1) & am_bb_n),
 	.bb_n_o(bb_n_o), .bb_oe(bb_oe), .rsto_n(rsto_n),
 	.xinv(xinv_v), .xinv_pa(xinv_pa),
-	.dbg_pc(dbg_pc), .dbg_retire(dbg_retire), .dbg_halted(dbg_halted),
+	.dbg_pc(dbg_pc), .dbg_retire(dbg_retire), .dbg_rinfo(dbg_rinfo), .dbg_xgo(dbg_xgo), .dbg_xvec(dbg_xvec), .dbg_xpc(dbg_xpc), .dbg_hfgo(), .dbg_hfld(), .dbg_hfa(), .dbg_hff(), .dbg_hfpc(), .dbg_ev(dbg_ev), .dbg_evpc(dbg_evpc), .dbg_halted(dbg_halted),
 	.dbg_vbr(), .dbg_cacr(), .dbg_cmaint(), .dbg_fe(), .dbg_pev(pev)
 );
 
@@ -227,7 +274,25 @@ logic  [1:0] ev_siz, ev_tt;
 logic  [2:0] ev_tm;
 logic        itci_on;
 logic [15:0] itci_a;
-wire         itci_req = itci_on && xfer_v && xfer_rd && (xfer_tm == 3'd2 || xfer_tm == 3'd6) &&
+// +slowlo=N: a region of slow memory below $1000 (as the A4000's chip RAM
+// is to its CPU): every transfer there waits N more clocks, and an
+// instruction fetch there is cache-inhibited
+int          slowlo;
+initial if (!$value$plusargs("slowlo=%d", slowlo)) slowlo = 0;
+logic [15:0] lo_cnt = '0;
+logic        lo_v_d = 1'b0;
+logic [31:0] lo_a_d = '0;
+wire         lo_new = xfer_v && (!lo_v_d || xfer_addr != lo_a_d);
+always @(posedge clk) begin
+	lo_v_d <= xfer_v;
+	lo_a_d <= xfer_addr;
+	if (lo_new) lo_cnt <= (slowlo != 0 && xfer_addr < 32'h1000) ? 16'(slowlo) : 16'd0;
+	else if (lo_cnt != 0) lo_cnt <= lo_cnt - 1'd1;
+end
+wire         lo_hold = (lo_new && slowlo != 0 && xfer_addr < 32'h1000) || lo_cnt != 0;
+wire         lo_tci  = slowlo != 0 && xfer_v && xfer_rd && (xfer_tm == 3'd2 || xfer_tm == 3'd6) &&
+                       xfer_addr < 32'h1000;
+wire         itci_req = (lo_tci) || itci_on && xfer_v && xfer_rd && (xfer_tm == 3'd2 || xfer_tm == 3'd6) &&
                         xfer_addr[15:4] == itci_a[15:4];
 
 m68040_bus_slave #(.AW(20)) mem (
@@ -236,8 +301,8 @@ m68040_bus_slave #(.AW(20)) mem (
 	.d_mem(d_mem), .ta_n(slv_ta_n), .tea_n(tea_n), .tbi_n(tbi_n), .tci_n(tci_n),
 	.avec_n(avec_n),
 	.wait_mode(wait_mode), .tbi_mode(tbi_mode), .retry_pct(retry_pct),
-	.tea_req(tea_req), .tci_req(itci_req), .hold(fetch_hold || !mi_n), .oth_ta_n(cpu_ta_oe ? cpu_ta_n : 1'b1),
-	.iack_vector(8'd0), .ext_rdata(32'd0), .ext_inmem(1'b0),
+	.tea_req(tea_req), .tci_req(itci_req), .hold(fetch_hold || !mi_n || lo_hold), .oth_ta_n(cpu_ta_oe ? cpu_ta_n : 1'b1),
+	.iack_vector(8'(audit_ivec)), .ext_rdata(32'd0), .ext_inmem(1'b0),
 	.xfer_v(xfer_v), .xfer_addr(xfer_addr), .xfer_rd(xfer_rd), .xfer_siz(xfer_siz),
 	.xfer_tt(xfer_tt), .xfer_tm(xfer_tm), .xfer_beat(xfer_beat),
 	.ev(ev), .ev_rd(ev_rd), .ev_addr(ev_addr), .ev_data(ev_data), .ev_be(ev_be),
@@ -318,6 +383,7 @@ endfunction
 // MMIO and error injection
 //--------------------------------------------------------------------------
 int          result /*verilator public_flat_rw*/;  // 0 running, 1 pass, 2 fail (public: Verilator 5.020 otherwise lost the always_ff update the initial loop polls)
+logic        dmu_bad = 1'b0;  // a DMU self-check tripped (checked at the end)
 int          errors;
 int          cycles;
 int          stamp_prev;
@@ -404,6 +470,9 @@ end
 // snoops: lookups by where the line was (cache, push buffer, queued push,
 // miss), dirty supplies, sinks, invalidations, snoop-forced refetches
 int snc [8];
+int klc [6];                  // kills against the engine (PROF)
+longint snkwin = 0;
+initial if (!$value$plusargs("snkwin=%d", snkwin)) snkwin = 0;
 initial for (int i = 0; i < 8; i++) snc[i] = 0;
 always_ff @(posedge clk) if (rsti_n) begin
 	if (dut.dmu.sn_look) begin
@@ -413,6 +482,25 @@ always_ff @(posedge clk) if (rsti_n) begin
 	if (dut.snoop.st == dut.snoop.S_SRC && dut.snoop.bclk_en && !dut.snoop.ta_oe) snc[4]++;
 	if (dut.snoop.dc_wr) snc[5]++;
 	if (dut.snoop.dc_inv) snc[6]++;
+	// kills against the DMU's engine: all, with the engine in E_S_START,
+	// under a snoop freeze, both (t_snkill's case)
+	if (dut.be.kill_now) begin
+		klc[0]++;
+		if (dut.dmu.sim_es_s) klc[1]++;
+		if (dut.dmu.sn_frz) klc[2]++;
+		if (dut.dmu.sim_es_s && dut.dmu.sn_frz) klc[3]++;
+	end
+	if (dut.dmu.sim_es_s) begin klc[4]++; if (dut.dmu.sn_frz) klc[5]++; end
+	// +snkwin=<cycle>: the bus, the master, the snooper and the engine,
+	// every clock from 60 before that cycle to 10 after (how t_snkill's
+	// timing was found: the cycle of a kill from "PROF kills")
+	if (snkwin != 0 && cycles >= snkwin - 60 && cycles <= snkwin + 10)
+		$display("SNKW c=%0d cpu: ts=%b a_oe=%b bb=%b bg_n=%b | am.st=%0d dly=%0d ts=%b bb=%b | sn_req=%b sn_ph=%0d snoop.st=%0d | e_st=%0d job=%b hold1=%b m1.v=%b stale=%b dc2.v=%b kill=%b | be: ag=%b/%03x dc1=%b/%03x dc2=%b/%03x ex=%b/%03x wb=%b/%03x adv=%b%b%b%b%b",
+		         cycles, !ts_n && a_oe, a_oe, bb_oe ? bb_n_o : 1'b1, am_bg_n, am.st, am.dly, !am_ts_n, am_bb_n,
+		         dut.dmu.sn_req, dut.dmu.sn_ph, dut.snoop.st, dut.dmu.e_st, dut.dmu.e_job, dut.dmu.dm_hold1, dut.dmu.m1.v, dut.dmu.m1_stale, dut.dmu.m2.r.v,
+		         dut.be.kill_now, dut.be.ag_v, dut.be.ag_u.pc[11:0], dut.be.dc1_v, dut.be.dc1_u.pc[11:0], dut.be.dc2_v, dut.be.dc2_u.pc[11:0],
+		         dut.be.ex_v, dut.be.ex_u.pc[11:0], dut.be.wb_v, dut.be.wb_u.pc[11:0],
+		         dut.be.adv_ag, dut.be.adv_dc1, dut.be.adv_dc2, dut.be.adv_ex, dut.be.adv_wb);
 	if (dut.sn_ihit) snc[7]++;
 end
 // BTB: followed, overruled at a branch's end, restarted (flag inside)
@@ -566,6 +654,9 @@ task automatic prof_report();
 	         dic[0], dic[1], dic[2], dic[3], dic[4], dic[5], dic[6]);
 	$display("PROF snoops: hit cache %0d, push buffer %0d, queued push %0d, miss %0d; supplied %0d, sunk %0d, invalidated %0d, I-side refetches %0d",
 	         snc[0], snc[1], snc[2], snc[3], snc[4], snc[5], snc[6], snc[7]);
+	$display("PROF kills: %0d, engine in E_S_START %0d, under a snoop freeze %0d, both %0d; E_S_START clocks %0d, frozen %0d",
+	         klc[0], klc[1], klc[2], klc[3], klc[4], klc[5]);
+	for (int i = 0; i < 6; i++) klc[i] = 0;
 	for (int i = 0; i < 8; i++) snc[i] = 0;
 	$display("PROF loads at DC1: fast %0d, miss %0d, set written since lookup %0d, engine busy %0d, other %0d",
 	         lsl[0], lsl[1], lsl[2], lsl[3], lsl[4]);
@@ -708,6 +799,10 @@ always_ff @(posedge clk) begin
 	if (rsti_n && dut.be.adv_ex && dut.be.ex_mispred && dut.be.ex_bdb && !dut.be.flush &&
 	    !dut.be.kill_now)
 		mem.mem[16'hF2E4 >> 2] <= mem.mem[16'hF2E4 >> 2] + 32'd1;
+	// kills (a redirect or exception) landing while the DMU's engine sits
+	// in E_S_START frozen by a snoop: the coincidence t_snkill needs
+	if (rsti_n && dut.be.kill_now && dut.dmu.sn_frz && dut.dmu.sim_es_s)
+		mem.mem[16'hF2EC >> 2] <= mem.mem[16'hF2EC >> 2] + 32'd1;
 	// the core's options, for the programs that check what they do
 	mem.mem[16'hF2E8 >> 2] <= {30'd0, 1'(`AP_RSTINV), 1'(`AP_LOOP_PRED)};
 	// $F178: a device register that counts its reads -- each read returns
@@ -718,8 +813,24 @@ always_ff @(posedge clk) begin
 end
 int          cap;
 
+// a write bus error injected once: a write to $F17C arms it, the next write
+// to +wtea=ADDR (default $8000) gets TEA (the restart tests: audit_*.s)
+int   wtea_addr;
+logic wtea_arm = 1'b0;
+initial if (!$value$plusargs("wtea=%h", wtea_addr)) wtea_addr = 32'h8000;
+always @(posedge clk) begin
+	if (ev && !ev_rd && !ev_err && ev_addr == 32'hF17C) wtea_arm <= 1'b1;
+	if (ev && !ev_rd && ev_err && ev_addr == wtea_addr) begin
+		wtea_arm <= 1'b0;
+		$display("AUDIT TEA address=%08x data=%08x", ev_addr, ev_data);
+	end
+	if (ev && !ev_rd && !ev_err && ev_addr >= 32'hF180 && ev_addr < 32'hF1C0)
+		$display("AUDIT address=%08x data=%08x", ev_addr, ev_data);
+end
+
 always_comb begin
-	tea_req = 1'b0;
+	tea_req = audit_iacktea && xfer_v && xfer_tt == 2'd3 && xfer_tm != 3'd0;
+	if (wtea_arm && xfer_v && !xfer_rd && xfer_addr == wtea_addr) tea_req = 1'b1;
 	if (xfer_v) begin
 		if (berr_armed && xfer_addr[15:0] == 16'hF140 && xfer_tt != 2'd3 &&
 		    xfer_tm != 3'd2 && xfer_tm != 3'd6)
@@ -832,7 +943,7 @@ always_ff @(posedge clk) begin
 		fetch_stall <= '0;
 		am_go       <= 1'b0;
 		pins_r      <= 2'b00;
-		rs_en <= 1'b0; rs_split <= 1'b0; rs_gap <= '0; rs_cnt <= '0; rs_op <= '0; rs_k <= '0; rs_seq <= '0;
+		rs_en <= 1'b0; rs_split <= 1'b0; rs_rhold <= 1'b0; rs_gap <= '0; rs_cnt <= '0; rs_op <= '0; rs_k <= '0; rs_seq <= '0;
 		rs_busy <= 1'b0; rs_ops <= 0;
 		for (int i = 0; i < 64; i++) rs_last[i] <= 0;
 		am_n        <= '0;
@@ -855,7 +966,10 @@ always_ff @(posedge clk) begin
 				rs_seq <= rs_seq + 1'd1;
 				am_n   <= 3'd1;
 				am_trig_en <= 1'b0;
-				am_delay <= '0;
+				// (bit 13: a random hold before TS, so the transfer's start
+				// is not locked to the clock the CPU's last transfer freed
+				// the bus; t_snkill needs the snoop to land in one clock)
+				am_delay <= rs_rhold ? 16'($urandom % 32) : '0;
 				if (rs_split) begin     // write $D014, SC 01 (t_cbsplit)
 					rs_op <= 3'd1;
 					am_x_addr[0] <= 32'h0000_D014;
@@ -1019,6 +1133,7 @@ always_ff @(posedge clk) begin
 				16'hF2C4: begin
 					rs_en    <= w[15];
 					rs_split <= w[14];
+					rs_rhold <= w[13];
 					rs_gap   <= w[7:0];
 					if (!w[15]) $display("snoop traffic: %0d transfers", rs_ops);
 				end
@@ -1131,7 +1246,8 @@ always_ff @(posedge clk) begin
 		for (int l = 1; l <= 6; l++) begin
 			if (dut.be.ipl_q < 3'(l))
 				tb_qual[l] <= 1'b0;
-			else if (dut.be.ipl_q == 3'(l) && 3'(l) > dut.be.sr_r[10:8])
+			else if (dut.be.ipl_q == 3'(l) && 3'(l) > ((dut.be.wb_commit && dut.be.wb_sr_we) ?
+			                                            dut.be.wb_sr_new[10:8] : dut.be.sr_r[10:8]))
 				tb_qual[l] <= 1'b1;
 		end
 		if (ipl_lvl == 3'd0) begin
@@ -1234,7 +1350,15 @@ initial begin
 	if (prof) prof_report();
 	if (pcprof) pcprof_dump();
 	if ($test$plusargs("pevstat")) pev_report();
-	if (result == 1 && errors == 0 && halt_bad == 0)
+	// the DMU's own checks (its "FAIL: DMU:" lines): a run that tripped
+	// one has failed whatever the program says
+	dmu_bad = dut.dmu.sim_xchk || dut.dmu.sim_kchk;
+	if (dmu_bad)
+		$display("FAIL: a DMU self-check tripped (tag compare %0d, dead job %0d)", dut.dmu.sim_xchk, dut.dmu.sim_kchk);
+	if (audit_dbgvec >= 0 && dbgvec_hit == 0)
+		$display("FAIL: the debug interface never reported vector %0d", audit_dbgvec);
+	if (result == 1 && errors == 0 && halt_bad == 0 && !dmu_bad &&
+	    (audit_dbgvec < 0 || (dbgvec_hit != 0 && dbgvec_bad == 0)))
 		$display("PASS %s cycles=%0d", prog, cycles);
 	else if (result == 0)
 		$display("FAIL %s: %s at pc=%h, last test %0d", prog,
@@ -1243,6 +1367,13 @@ initial begin
 	else
 		$display("FAIL %s", prog);
 	$finish;
+end
+
+always @(posedge clk) begin
+	if ($test$plusargs("audit_exc") && dut.be.x_go)
+		$display("EXCEPTION vec=%0d pc=%08h sr=%04h fmt=%h ssw=%04h addr=%08h", dut.be.x_vec, dut.be.x_pc, dut.be.x_osr, dut.be.x_fmt, dut.be.x_ssw, dut.be.x_addr);
+	if ($test$plusargs("audit_exc") && ev && !ev_rd && ev_addr >= 32'hf180 && ev_addr < 32'hf200)
+		$display("OBS addr=%08h data=%08h be=%b", ev_addr, ev_data, ev_be);
 end
 
 endmodule
