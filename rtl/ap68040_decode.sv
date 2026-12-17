@@ -431,7 +431,7 @@ logic  [1:0] bht_q;
 logic [GHB-1:0] ghr;
 ap68040_lutram #(.AW(BHT_AW), .DW(2)) bht (
 	.clk(clk), .we(bw_we), .waddr(bw_wa), .wdata(bw_wd),
-	.raddr(qpc[BHT_AW:1] ^ BHT_AW'(ghr)), .q(bht_q)
+	.raddr(bht_ix(qpc, ghr)), .q(bht_q)
 );
 // training counts from the table's current value (a copy read at the
 // training address), not from the value D1 read when it decoded the
@@ -490,7 +490,9 @@ logic  [3:0] ras_n;            // entries held (0..8)
 
 // Loop exits: a backward Bcc/DBcc that has been taken the same number of
 // times (the trip) before falling through, twice running, is predicted to
-// fall through when its count comes round again.  EX trains the count of
+// fall through when its count comes round again, and to be taken until
+// then (the history cannot tell the last passes of a loop longer than it
+// from each other).  EX trains the count of
 // each entry (lp_cnt: taken since the last exit); D1 counts the same
 // branch as it predicts it (lp_sp), ahead of EX by the instances in
 // flight, and goes back to EX's count after every flush (lp_sync: until
@@ -508,13 +510,16 @@ logic        lp_x    [LPN];
 logic [$clog2(LPN)-1:0] lp_rr;
 logic        lp_sync;
 logic [LPN-1:0] lp_hit;
-logic        lp_exit, lp_br, lp_ovr;
+logic        lp_know, lp_exit, lp_br, lp_ovr;
 always_comb begin
 	for (int i = 0; i < LPN; i++)
 		lp_hit[i] = lp_v[i] && (lp_tag[i] == qpc[12:1]);
+	lp_know = 1'b0;
 	lp_exit = 1'b0;
-	for (int i = 0; i < LPN; i++)
-		if (LOOP_PRED && lp_hit[i] && lp_x[i]) lp_exit = 1'b1;
+	for (int i = 0; i < LPN; i++) begin
+		if (LOOP_PRED && lp_hit[i] && lp_cf[i]) lp_know = 1'b1;
+		if (LOOP_PRED && lp_hit[i] && lp_x[i])  lp_exit = 1'b1;
+	end
 end
 
 always_comb begin
@@ -715,7 +720,7 @@ always_comb begin
 			nredir  = (a0.rt == UA_BSR) || (opw[11:8] == 4'h0) || (disp[31] ^ bht_q[1]);
 			lp_br   = (a0.rt == UA_BCC) && (opw[11:9] != 3'd0) && disp[31];
 			lp_ovr  = lp_br && lp_exit;
-			if (lp_ovr) nredir = 1'b0;
+			if (lp_br && lp_know) nredir = !lp_exit;
 		end
 		else if ((a0.rt == UA_JSR || a0.rt == UA_JMP) && go && !go_part &&
 		         (nrec.ea0.m == EM_ABSW || nrec.ea0.m == EM_ABSL || nrec.ea0.m == EM_PC16)) begin
@@ -746,7 +751,7 @@ always_comb begin
 			nrec.bst = disp[31];
 			lp_br   = disp[31];
 			lp_ovr  = lp_br && lp_exit;
-			nredir  = (disp[31] ^ bht_q[1]) && !lp_ovr;
+			nredir  = (lp_br && lp_know) ? !lp_exit : (disp[31] ^ bht_q[1]);
 		end
 		else if (a0.rt == UA_FBCC) begin
 			disp    = opw[6] ? {win[1], win[2]} : sx16(win[1]);

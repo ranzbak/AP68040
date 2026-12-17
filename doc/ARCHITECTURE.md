@@ -275,8 +275,9 @@ up to five cycles before the routine starts.
 * **D1** predicts: Bcc and DBcc by the static rule (backward taken)
   overruled by a 1024-entry table of 2-bit counters (a counter counts
   disagreement with the static rule; its training copy in block RAM),
-  indexed by PC[10:1] XOR the outcomes of the last eight conditional
-  branches (gshare); BRA/BSR always; JSR/JMP to absolute and PC-relative
+  indexed by PC[10:1] with the outcomes of the last eight conditional
+  branches XORed into its high bits (gshare; the low bits stay the PC's, so
+  neighbouring branches do not share a counter); BRA/BSR always; JSR/JMP to absolute and PC-relative
   addresses; JSR/JMP through a register by the fetch BTB's target, which EX
   writes when one goes elsewhere; RTS through an 8-entry return stack (LUT
   RAM, the top entry read) pushed by BSR/JSR.  A taken prediction redirects
@@ -291,7 +292,8 @@ up to five cycles before the routine starts.
 * Training counts from the table's current value, one cycle after the
   branch leaves EX, and not if that cycle flushes.
 * **Loop exits** (`LOOP_PRED`, off by default): an 8-entry table learns the
-  trip of a backward Bcc/DBcc and predicts the fall-through at that count.
+  trip of a backward Bcc/DBcc and predicts the fall-through at that count,
+  and the branch taken until then.
 * Each record carries the return-stack pointer D1 found and what the
   instruction did to it; a back-end redirect restores it.
 * **The fetch BTB** (256 entries, a slot for each word of a long word;

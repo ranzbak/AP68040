@@ -665,7 +665,7 @@ wire        bht_agree = (ex_taken == ex_u.bst);
 logic       bht_we_q;
 always_ff @(posedge clk) begin
 	bht_we_q <= nreset && adv_ex && cond_br(ex_u);
-	bht_wa   <= ex_u.pc[BHT_AW:1] ^ BHT_AW'(ex_u.ras.gh);
+	bht_wa   <= bht_ix(ex_u.pc, ex_u.ras.gh);
 	bht_dis  <= !bht_agree;
 end
 assign bht_we = bht_we_q && !flush;

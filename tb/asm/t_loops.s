@@ -229,18 +229,19 @@ t6c:	add.l	d1,d0
 ; count.  sum 55 a pass, one trap a pass.  The BNE past the TRAP is not
 ; taken once in ten (mispredicted once a pass: 30), the BNE past the d3
 ; wrap once in ten passes (3); the loop exits are predicted (the outer
-; DBRA's exit: 1 more)
+; DBRA's exit: 1 more), and the BNE past the TRAP misses twice more where
+; the branch history is one it seldom sees
 t7:	clr.l	(ntrap).l
 	moveq	#0,d0
 	moveq	#1,d3
-	moveq	#7,d6
+	moveq	#99,d6			; (the history meets each place of the TRAP)
 	bsr	t7loop
 	clr.l	(MISP).l
 	moveq	#29,d6
 	bsr	t7loop
-	chkmp	34,7
-	chkl	d0,38*55,7
-	chkm	ntrap,38,7
+	chkmp	36,7
+	chkl	d0,130*55,7
+	chkm	ntrap,130,7
 	bra	t8
 
 t7loop:	moveq	#10,d1

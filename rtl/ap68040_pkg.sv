@@ -118,9 +118,14 @@ localparam int BTB_AW = 8;
 localparam int BTB_TW = 30 - BTB_AW;
 
 // Bcc/DBcc history: 2**BHT_AW counters, indexed by PC[BHT_AW:1] with the
-// outcomes of the last GHB conditional branches XORed into its low bits
+// outcomes of the last GHB conditional branches XORed into its high bits
+// (the low bits stay the PC's: branches close together, as the ends of
+// nested loops, do not share a counter)
 localparam int BHT_AW = 10;
 localparam int GHB    = 8;
+function automatic logic [BHT_AW-1:0] bht_ix(input logic [31:0] pc, input logic [GHB-1:0] gh);
+	bht_ix = pc[BHT_AW:1] ^ {gh, {(BHT_AW-GHB){1'b0}}};
+endfunction
 
 localparam logic [7:0] EXC_IFS  = 8'd1;    // speculative fetch, bus error
 localparam logic [7:0] EXC_IFB  = 8'd2;    // demand fetch, bus error
