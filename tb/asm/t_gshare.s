@@ -16,11 +16,17 @@
 ;        put back after the flush
 ;   6    ... and with a mispredicted return in every pass (a redirect from
 ;        EX): the same
-;   7    256 branches with pseudo-random directions: the sum only
+;        Cases 1 and 4 also bound D1's redirects ($F2BC): the fetch BTB
+;        keeps the entry of a branch that is taken as often as not (one
+;        redirect for each time it is not taken, not two)
+;   7    a branch taken one pass in four loses its entry at once (two
+;        redirects each time it is taken, not three)
+;   8    256 branches with pseudo-random directions: the sum only
 
 FAILREG	equ	$F100
 DONEREG	equ	$F102
 MISP	equ	$F2E4		; Bcc/DBcc mispredicted (bench counter)
+D1RED	equ	$F2BC		; D1's redirects (bench counter)
 ntrap	equ	$3600
 
 failt	macro
@@ -43,11 +49,20 @@ chkmp	macro
 .ok\@:
 	endm
 
+; at most \1 redirects by D1 since the pass was learned, else fail \2
+chkd1	macro
+	cmp.l	#\1,(D1RED).l
+	bls.s	.ok\@
+	failt	\2
+.ok\@:
+	endm
+
 ; run the pass \1 d6+1 = 200 times to learn, then 100 times counted
 learn	macro
 	move.w	#199,d6
 	bsr	\1
 	clr.l	(MISP).l
+	clr.l	(D1RED).l
 	move.w	#99,d6
 	bsr	\1
 	endm
@@ -75,6 +90,7 @@ start:
 	moveq	#0,d1
 	learn	alt
 	chkmp	3,1
+	chkd1	60,16
 	chkl	d0,300+150,2
 
 	moveq	#0,d0
@@ -90,6 +106,7 @@ start:
 	moveq	#0,d0
 	moveq	#0,d1
 	learn	corr
+	chkd1	80,17
 	chkmp	10,7			; (the first passes' history holds the last exit)
 	chkl	d0,100*(1+2),8
 
@@ -107,6 +124,12 @@ start:
 	learn	altr
 	chkmp	3,12
 	chkl	d0,300+150,13
+
+	moveq	#0,d0
+	moveq	#0,d1
+	learn	rare
+	chkd1	60,18
+	chkl	d0,300+75,19
 
 	; 256 branches, each taken by a bit of a generator's word: the sum of
 	; the ones not taken against the count of clear bits
@@ -186,7 +209,7 @@ corr:	addq.l	#1,d1
 	cmp.l	#3,d1
 	bne.s	.a
 	addq.l	#1,d0
-.a:	nop
+.a:	addq.l	#1,d3
 	cmp.l	#3,d1
 	bne.s	.b
 	addq.l	#2,d0
@@ -215,3 +238,15 @@ altr:	addq.l	#1,d0
 	addq.l	#1,d0
 .n:	dbra	d6,altr
 	rts
+
+; 7: taken every fourth pass
+	cnop	0,16
+rare:	addq.l	#1,d0
+	addq.l	#1,d1
+	move.l	d1,d2
+	and.l	#3,d2
+	beq.s	.t
+.n:	dbra	d6,rare
+	rts
+.t:	addq.l	#1,d0
+	bra.s	.n

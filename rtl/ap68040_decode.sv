@@ -457,6 +457,16 @@ always_ff @(posedge clk) begin
 	wq_a   <= bw_wa;
 	wq_d   <= bw_wd;
 end
+// Does a conditional branch deserve its fetch BTB entry when D1 predicts
+// it not taken?  The entry costs a redirect each time it is not taken, its
+// absence one each time it is: kept for a branch taken about every second
+// time or more (tkc: + 2 taken, - 1 not, kept at 3), else dropped.
+wire        d_cond = (ph == PH_IDLE) && ((a0.rt == UA_BCC && opw[11:9] != 3'd0) || a0.rt == UA_DBCC);
+logic [1:0] tkc;
+ap68040_lutram #(.AW(8), .DW(2)) tkt (
+	.clk(clk), .we(push && d_cond), .waddr(qpc[8:1]), .raddr(qpc[8:1]), .q(tkc),
+	.wdata(nrec.pred ? {1'b1, |tkc} : {&tkc, tkc == 2'd2})
+);
 // (a LUT RAM: one push, one read at the top and one at the pointer the
 // fetch resynchronizes to; never cleared -- an entry is read only below
 // the count of entries pushed)
@@ -1001,7 +1011,7 @@ always_ff @(posedge clk) begin
 		// return
 		if (rcall) ras[ras_tp + 3'd1] <= nrec_npc;
 		if (push && nrec_q.exc == 8'd0) begin
-			if (ph == PH_IDLE && ((a0.rt == UA_BCC && opw[11:9] != 3'd0) || a0.rt == UA_DBCC))
+			if (d_cond)
 				ghr <= {ghr[GHB-2:0], nrec.pred};
 			if (rcall) begin
 				ras_tp <= ras_tp + 3'd1;
@@ -1049,8 +1059,9 @@ always_ff @(posedge clk) begin
 				if (!bt_ok) begin
 					d_redir_v  <= 1'b1;
 					d_redir_pc <= nrec.pred ? ntarget : nrec_npc;
-					// (a loop exit keeps the entry: the next pass takes it)
-					btb_we     <= !lp_ovr;
+					// (a loop exit, or a branch that is often taken, keeps
+					// the entry: the next pass takes it)
+					btb_we     <= !lp_ovr && !(d_cond && !nrec.pred && teq && tkc == 2'd3);
 					btb_wv     <= nrec.pred && btb_ok;
 					btb_wi     <= lastpc[BTB_AW+1:2];
 					btb_wtag   <= lastpc[31:BTB_AW+2];
