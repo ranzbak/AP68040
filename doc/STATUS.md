@@ -38,7 +38,11 @@ t_bitfield_cache, t_bitfield_mmu, t_movem_restart, t_moves_fc, t_fpu,
 t_fpu_frames, t_fpu_resume, t_fpu_frame_class, t_fpu_frame_snan,
 t_fpu_frame_cmd, t_snoop, t_btb, t_stld, t_pins, t_snstress,
 t_eredir, t_cbsplit, t_cmodes, t_loops, t_early, t_fpexc (an FPU
-arithmetic exception's timing and FSAVE frame, table 9-16), and from the AP68060
+arithmetic exception's timing and FSAVE frame, table 9-16), t_ijump (JMP and
+JSR through a register predicted), t_gshare (patterned branches), t_fpmove
+(every operand form into and out of the FPU, with clock bounds), t_fpstflt
+(an FPU store with an exception of its own that takes a page fault), and from
+the AP68060
 under the 68040's rules: t_irq7 (level 7 on its edge and by level
 comparison, 8.2.9), t_iplglitch (IPL pins settling at different clocks:
 a request counts after two consecutive bus-clock samples agree, 7.8),

@@ -47,7 +47,7 @@ CAS2W CAS2R RTEF RTE IACKV""".split())}
 SYM = ['NONE', 'EA0', 'EA1', 'EA1R', 'DX', 'DY', 'AX', 'AY', 'IMM', 'QUICK',
        'MOVEQ', 'SHCNT', 'SP', 'SSP', 'NPC', 'PC', 'ZERO', 'CONST', 'X1R',
        'X1DL', 'X1DH', 'X1DU', 'X2DC', 'X2DU', 'X2R', 'MVR', 'EA0R', 'LD',
-       'CREG', 'CREGR', 'BFO', 'BFW', 'OPW', 'EXT1', 'FPDL']
+       'CREG', 'CREGR', 'BFO', 'BFW', 'OPW', 'IMM2', 'FPDL']
 SYMI = {n: i for i, n in enumerate(SYM)}
 assert len(SYM) <= 40
 
@@ -514,8 +514,8 @@ R('PTEST',    U(op='MISC', cond=5, sz='L', a='AY', b='OPW', ser=1, last=1))
 
 # ------------------------------------------------------------------ FPU
 # The FPU interface (rtl/ap68040_fpif.sv) runs the OP_FPU uops in EX; the
-# microcode moves the data.  Every routine starts with CHK (A = extension
-# word, B = operation word).  Dynamic transfers are cancelled at AG (dyn):
+# microcode moves the data.  CHK (the instruction's words in the uop's
+# target) comes before any FPU side effect.  Dynamic transfers are cancelled at AG (dyn):
 # 1 FMOVEM slot dynk, 2 FSAVE word dynk, 3 FRESTORE word dynk, 4 FMOVEM
 # control slot dynk (FPCR, FPSR, FPIAR).
 FC = dict(CHK=0, DISP=1, GET=2, END=3, CRR=4, CRW=5, LIST=6, MVR=7, MVW=8,
@@ -528,13 +528,13 @@ def F(sub, **kw):
 
 
 def FCHK():
-    return F('CHK', a='EXT1', b='OPW')
+    return F('CHK')
 
 
 # CHK and EAL in one uop (sz B marks it: the FPU interface latches the EA
 # with the words); the operand's address goes to T11 for the transfers
 def FCHKEA():
-    return F('CHK', a='EXT1', b='OPW', sz='B', ag='FEA', agw='T11')
+    return F('CHK', sz='B', ag='FEA', agw='T11')
 
 
 def _fld(dst, off, **kw):
@@ -563,7 +563,7 @@ R('FPU_GEN',
 R('FPU_RR', F('DISP', last=1))
 # FPm to FPn: CHK and DISP in one uop (sz W marks it: the FPU interface
 # checks, then dispatches in the same EX visit)
-R('FPU_RRF', F('CHK', a='EXT1', b='OPW', sz='W', last=1))
+R('FPU_RRF', F('CHK', sz='W', last=1))
 # <ea> to FPn
 R('FPU_IN',
   U(jc='FMT_7', jt='FPU_RR.0'),            # FMOVECR: no operand
@@ -584,17 +584,31 @@ R('FPU_IND', F('DISP', a='EA0', last=1))
 # The common forms straight through, chosen by D1 from the extension word
 # and the EA (no jump words: each costs the sequencer a cycle): the same
 # uops as the FPU_GEN / FPU_IN / FPU_OUT paths they replace
-R('FPU_K_IND',  FCHK(), F('DISP', a='EA0', last=1))
-R('FPU_K_IN4',  FCHKEA(), _fld('T0', 0),
-  F('DISP', a='T0', ag='FUPD', last=1))
-R('FPU_K_IN1',  FCHKEA(), _fld('T0', 0, msz='B'),
-  F('DISP', a='T0', ag='FUPD', last=1))
-R('FPU_K_IN2',  FCHKEA(), _fld('T0', 0, msz='W'),
-  F('DISP', a='T0', ag='FUPD', last=1))
-R('FPU_K_IN8',  FCHKEA(), _fld('T0', 0), _fld('T1', 4),
-  F('DISP', a='T0', b='T1', ag='FUPD', last=1))
-R('FPU_K_IN12', FCHKEA(), _fld('T0', 0), _fld('T1', 4),
-  _fld('LATCH', 8), F('DISP', a='T0', b='T1', ag='FUPD', last=1))
+# <ea>, Dn or #imm to FPn: the last uop checks and dispatches (as FPU_RRF)
+# with the operand's last long word its own access.  The first load of a
+# longer one puts the address in T11 (cond 10: the FPU interface latches it
+# for the exception frames); every load comes before the check, so D1 takes
+# these only for an opmode the check accepts.  An immediate comes decoded:
+# long words 0-2 in EA0, IMM2 and IMM.
+def FLAST(**kw):
+    return F('CHK', sz='W', mfc='EAP', last=1, **kw)
+
+
+def _ld0():
+    return U(op='MOV', sz='L', msz='L', a='LD', d='T0', ag='FEA', agw='T11',
+             mem='LD', mfc='EAP', cond=10)
+
+
+R('FPU_K_LD4',  FLAST(a='EA0', msz='L'))     # (also Dn, and #imm of B W L S)
+R('FPU_K_LD2',  FLAST(a='EA0', msz='W'))
+R('FPU_K_LD1',  FLAST(a='EA0', msz='B'))
+R('FPU_K_LD8',  _ld0(),
+  FLAST(a='T0', b='LD', msz='L', mem='LD', ag='FUPD', agb='T11', const=4))
+R('FPU_K_LD12', _ld0(), _fld('T1', 4),
+  FLAST(a='T0', b='T1', msz='L', mem='LD', ag='FUPD', agb='T11', const=8))
+R('FPU_K_IMM8', U(op='MOV', sz='L', a='IMM2', d='T1'), FLAST(a='EA0', b='T1'))
+R('FPU_K_IMM12', U(op='LATCH', sz='L', a='IMM'), U(op='MOV', sz='L', a='IMM2', d='T1'),
+  FLAST(a='EA0', b='T1'))
 # FPn to <ea>
 R('FPU_OUT',
   U(jc='EA0_DN', jt='FPU_OUTD.0'),
@@ -608,24 +622,24 @@ R('FPU_OUT',
   F('END', ag='FUPD', last=1))
 R('FPU_OUT1', _fst('T0', 0, msz='B'), F('END', ag='FUPD', last=1))
 R('FPU_OUT2', _fst('T0', 0, msz='W'), F('END', ag='FUPD', last=1))
-R('FPU_OUT8', F('GET', a='CONST', const=1, d='T1'), _fst('T0', 0), _fst('T1', 4),
+R('FPU_OUT8', F('GET', a='CONST', const=4, d='T1'), _fst('T0', 0), _fst('T1', 4),
   F('END', ag='FUPD', last=1))
-R('FPU_OUT12', F('GET', a='CONST', const=1, d='T1'), F('GET', a='CONST', const=2, d='T2'),
+R('FPU_OUT12', F('GET', a='CONST', const=4, d='T1'), F('GET', a='CONST', const=8, d='T2'),
   _fst('T0', 0), _fst('T1', 4), _fst('T2', 8), F('END', ag='FUPD', last=1))
 R('FPU_OUTD', F('DISP', b='EA0', d='EA0'), F('END', last=1))
 R('FPU_K_OUTD', FCHK(), F('DISP', b='EA0', d='EA0'), F('END', last=1))
-R('FPU_K_OUT4', FCHKEA(), F('DISP', d='T0'),
-  _fst('T0', 0), F('END', ag='FUPD', last=1))
-R('FPU_K_OUT1', FCHKEA(), F('DISP', d='T0'),
-  _fst('T0', 0, msz='B'), F('END', ag='FUPD', last=1))
-R('FPU_K_OUT2', FCHKEA(), F('DISP', d='T0'),
-  _fst('T0', 0, msz='W'), F('END', ag='FUPD', last=1))
-R('FPU_K_OUT8', FCHKEA(), F('DISP', d='T0'),
-  F('GET', a='CONST', const=1, d='T1'), _fst('T0', 0), _fst('T1', 4),
-  F('END', ag='FUPD', last=1))
-R('FPU_K_OUT12', FCHKEA(), F('DISP', d='T0'),
-  F('GET', a='CONST', const=1, d='T1'), F('GET', a='CONST', const=2, d='T2'),
-  _fst('T0', 0), _fst('T1', 4), _fst('T2', 8), F('END', ag='FUPD', last=1))
+def _kout(n, msz='L'):
+    st = dict(msz=msz, mem='ST', ag='BASED', agb='T11')
+    return (FCHKEA(), F('DISP', **st),
+            *[F('GET', a='CONST', const=4 * k, **st) for k in range(1, n)],
+            F('END', ag='FUPD', last=1))
+
+
+R('FPU_K_OUT4', *_kout(1))
+R('FPU_K_OUT1', *_kout(1, 'B'))
+R('FPU_K_OUT2', *_kout(1, 'W'))
+R('FPU_K_OUT8', *_kout(2))
+R('FPU_K_OUT12', *_kout(3))
 # FMOVE(M) control registers: one slot each for FPCR, FPSR, FPIAR, the
 # absent ones cancelled; Dn / An hold the single register
 R('FPU_CR',
@@ -671,14 +685,30 @@ R('FPU_MVL',
   F('END', last=1))
 R('FPU_MVS',
   *[u for k in range(8) for u in (
-      F('MVR', d='T2'), F('GET', a='CONST', const=1, d='T3'),
-      F('GET', a='CONST', const=2, d='T4'),
+      F('MVR', d='T2'), F('GET', a='CONST', const=4, d='T3'),
+      F('GET', a='CONST', const=8, d='T4'),
       _fst('T2', 0, dyn=1, dynk=k), _fst('T3', 4, dyn=1, dynk=k),
       _fst('T4', 8, dyn=1, dynk=k),
       U(ag='ADDC', agb='T11', agw='T11', const=12, dyn=1, dynk=k))],
   U(jc='EA0_APD', jt='FPU_MVE.0'),
   F('END', last=1))
 R('FPU_MVE', F('END', ag='ADDT0', agb='AY', agw='AY', last=1))
+# FMOVEM data registers with a static list: the transfers of the registers
+# in the list only.  D1 enters at FPU_KMV + 16 (a store) + 2 (n - 1), n the
+# registers; the chain is entered n registers from its end, and the FPU
+# interface takes the list's registers in turn.  T11 walks the operand
+_pr = dict(msz='L', ag='POPR', agb='T11', agw='T11')
+R('FPU_KMV', *[u for c in ('L', 'S') for n in range(1, 9) for u in (
+    FCHKEA(), U(jc='ALWAYS', jt='FPU_KMV%s.%d' % (c, 3 * (8 - n))))])
+R('FPU_KMVL', *([U(op='MOV', sz='L', a='LD', d='T0', mem='LD', mfc='EAP', **_pr),
+                 U(op='MOV', sz='L', a='LD', d='T1', mem='LD', mfc='EAP', **_pr),
+                 F('MVW', a='T0', b='T1', mem='LD', mfc='EAP', **_pr)] * 8),
+  F('END', ag='FUPD', last=1))
+R('FPU_KMVS', *([F('MVR', mem='ST', **_pr),
+                 F('GET', a='CONST', const=4, mem='ST', **_pr),
+                 F('GET', a='CONST', const=8, mem='ST', **_pr)] * 8),
+  F('END', ag='FUPD', last=1))
+ALIGN = {'FPU_KMV': 32}                  # (D1 forms the address without an adder)
 # FBcc, FScc, FDBcc, FTRAPcc
 R('FBCC',    FCHK(), F('COND', br='COND', last=1))
 R('FSCC',    FCHK(), F('COND', sz='B', b='EA0R', d='EA0', last=1))
@@ -836,6 +866,8 @@ ENTRY = {}
 
 def resolve_jumps():
     for name in ORDER:
+        while len(ROM) % ALIGN.get(name, 1):
+            ROM.append(('pad', 0, U(last=1)))
         ENTRY[name] = len(ROM)
         ROM.extend((name, k, u) for k, u in enumerate(ROUTINES[name]))
 
@@ -912,9 +944,9 @@ def emit():
                   'DEC_EXC', 'BCC', 'BSR', 'DBCC', 'FBCC', 'FDBCC', 'FPU_GEN',
                   'TRAP', 'BKPT', 'ILLEGAL', 'MOVEM_RM', 'MOVEM_MR',
                   'MOVEC_RD', 'MOVEC_WR', 'JSR', 'JSR_K', 'JMP', 'RTS',
-                  'FPU_K_IND', 'FPU_K_IN1', 'FPU_K_IN2', 'FPU_K_IN4', 'FPU_K_IN8',
-                  'FPU_K_IN12', 'FPU_K_OUTD', 'FPU_K_OUT1', 'FPU_K_OUT2',
-                  'FPU_K_OUT4', 'FPU_K_OUT8', 'FPU_K_OUT12']:
+                  'FPU_K_LD1', 'FPU_K_LD2', 'FPU_K_LD4', 'FPU_K_LD8', 'FPU_K_LD12',
+                  'FPU_K_IMM8', 'FPU_K_IMM12', 'FPU_K_OUTD', 'FPU_K_OUT1', 'FPU_K_OUT2',
+                  'FPU_K_OUT4', 'FPU_K_OUT8', 'FPU_K_OUT12', 'FPU_KMV']:
             f.write('localparam logic [9:0] UA_%s = 10\'d%d;\n' % (n, ENTRY[n]))
         f.write('// the predecoder table word (tools/ucode.py emit_pdrom)\n')
         f.write('typedef struct packed {\n\tlogic [1:0] kind;\n\tlogic [4:0] alt;\n\tlogic [8:0] ent;\n'

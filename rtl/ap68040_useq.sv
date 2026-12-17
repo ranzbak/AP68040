@@ -152,8 +152,8 @@ logic  [7:0] n_def_amt;
 
 // FPU operand bytes for AG modes FEA / FUPD: opclass 010/011 by format (a
 // byte through A7 moves it by two), FMOVE(M) of control registers four per
-// register; the other FPU instructions move their address register by a
-// run-time amount (ADDT0)
+// register, FMOVEM twelve per register of a static list; the other FPU
+// instructions move their address register by a run-time amount (ADDT0)
 logic [6:0] fp_size;
 always_comb begin
 	logic [2:0] crl;
@@ -167,6 +167,12 @@ always_comb begin
 			default:    fp_size = 7'd12;
 		endcase
 		3'b100, 3'b101: fp_size = {3'd0, 2'(crl[0]) + 2'(crl[1]) + 2'(crl[2]), 2'b00};
+		3'b110, 3'b111: begin
+			logic [3:0] n;
+			n = 4'd0;
+			for (int i = 0; i < 8; i++) n = n + {3'd0, src.ext1[i]};
+			fp_size = {1'b0, n, 2'b00} + {n, 3'b000};
+		end
 		default: fp_size = 7'd0;
 	endcase
 end
@@ -302,7 +308,7 @@ always_comb begin
 				else begin o.src = OS_IMM; o.imm_v = 1'b1; o.imm = {27'd0, src.ext1[4:0]}; end
 			end
 			S_OPW:   begin o.src = OS_IMM; o.imm_v = 1'b1; o.imm = {16'd0, src.opw}; end
-			S_EXT1:  begin o.src = OS_IMM; o.imm_v = 1'b1; o.imm = {16'd0, src.ext1}; end
+			S_IMM2:  begin o.src = OS_IMM; o.imm_v = 1'b1; o.imm = src.ea0.od; end   // FPU #imm: long word 1
 			S_FPDL:  o.r = dreg(src.ext1[6:4]);      // FMOVEM dynamic list register
 			S_CREGR: o.r = (src.ext1[2:0] == 3'd0) ? R_USP : (src.ext1[2:0] == 3'd3) ? R_MSP : R_ISP;
 			default: o.v = 1'b0;
@@ -342,7 +348,8 @@ always_comb begin
 	nu.mlocke = uw.locke;
 	nu.mwi    = uw.wi;
 	nu.br     = uw.br;
-	nu.target = src.target;
+	// (an FPU instruction's CHK: its extension and operation words)
+	nu.target = (op == OP_FPU && cnd == 4'd0) ? {src.ext1, src.opw} : src.target;
 	nu.pred   = src.pred && (uw.br != BR_NONE);
 	nu.bst    = src.bst;
 	nu.ser    = uw.ser;
@@ -580,8 +587,9 @@ always_comb begin
 				// the FPU operand's address into agw: (An)+ An, -(An) An -
 				// size (the register moves with FUPD), #imm its place in the
 				// instruction stream (D1: bd = PC + 4; a byte is the word's
-				// low byte), else the EA
-				nu.mem = M_NONE;
+				// low byte), else the EA.  An access is the operand's first
+				// long word
+				if (uw.mem == 2'd0) nu.mem = M_NONE;
 				if (src.ea0.m == EM_AIP || src.ea0.m == EM_APD) begin
 					nu.ag = 1'b1; nu.base_v = 1'b1; nu.base = areg(src.ea0.r, sp_reg);
 					nu.idx_v = 1'b0; nu.pinc = 1'b0;
@@ -595,7 +603,18 @@ always_comb begin
 				end
 				nu.upd_v = !n_ptr; nu.upd_reg = rw;
 			end
-			AGM_FUPD: begin
+			AGM_FUPD: if (uw.mem != 2'd0) begin
+				// the access is the operand's last long word, const into it,
+				// and moves the address register
+				nu.ag = 1'b1; nu.base_v = 1'b1; nu.base = rb; nu.disp = dsv;
+				if (src.ea0.m == EM_AIP || src.ea0.m == EM_APD) begin
+					nu.base  = areg(src.ea0.r, sp_reg);
+					if (src.ea0.m == EM_APD) nu.disp = -32'd4;
+					nu.pinc  = 1'b1; nu.upd_v = 1'b1; nu.upd_reg = nu.base;
+					nu.upd_amt = (src.ea0.m == EM_APD) ? 8'd0 - {1'b0, fp_size} : {1'b0, fp_size};
+				end
+			end
+			else begin
 				if (src.ea0.m == EM_AIP || src.ea0.m == EM_APD) begin
 					nu.ag = 1'b1; nu.base_v = 1'b1; nu.base = areg(src.ea0.r, sp_reg);
 					nu.idx_v = 1'b0; nu.pinc = 1'b0;

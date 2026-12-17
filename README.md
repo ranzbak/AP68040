@@ -31,13 +31,14 @@ its benches in `tb_old/`, as a reference.
 ```
 
 * In-order pipeline that completes one instruction per cycle at best.
-  Complex instructions are run by a microcode sequencer (652 microwords
+  Complex instructions are run by a microcode sequencer (735 microwords
   of 120 bits in a 1024-entry M10K ROM).  The predecoder reads a table in block RAM (8192 x 32, two
   read ports) instead of a pattern decoder in logic; the pattern decoder
   remains as the simulation reference, checked on every word.
 * Branch prediction:
-  * In D1: a 256-entry table of 2-bit counters over the static rule, JSR/JMP
-    targets, and an 8-entry return stack.
+  * In D1: a 1024-entry table of 2-bit counters over the static rule,
+    indexed with the branch history (gshare), JSR/JMP targets, and an
+    8-entry return stack.
   * In fetch: a 256-entry branch target buffer and a return stack of its
     own, for one-bubble taken branches, calls and returns.
 * Caches: 4 KB instruction and 4 KB data, 4-way, 16-byte lines, physically

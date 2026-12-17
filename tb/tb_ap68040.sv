@@ -70,6 +70,7 @@
 //               took between the two parts (the DMU's fallback)          //
 //   $F2E4 long  (read) Bcc/DBcc mispredicted in EX (write 0 clears)      //
 //   $F2B8 long  (read) JMP/JSR (An).. and RTS mispredicted in EX (the same) //
+//   $F2AC long  (read) the clock (t_fpmove)                               //
 //   $F2BC long  (read) D1's redirects (write 0 clears)                   //
 //   $F2E8 long  (read) the core's options: bit 0 the loop exit predictor  //
 //               (t_loops checks its predictions only when it is there),   //
@@ -806,6 +807,8 @@ always_ff @(posedge clk) begin
 	if (rsti_n && dut.be.adv_ex && dut.be.ex_mispred && !dut.be.ex_u.exr && !dut.be.flush &&
 	    !dut.be.kill_now && (dut.be.ex_u.br == 3'd3 || dut.be.ex_u.br == 3'd4 || dut.be.ex_u.br == 3'd5))
 		mem.mem[16'hF2B8 >> 2] <= mem.mem[16'hF2B8 >> 2] + 32'd1;
+	// the clock, for the programs that bound what a loop takes
+	mem.mem[16'hF2AC >> 2] <= cycles;
 	// D1's redirects: a branch the fetch BTB did not follow as D1 predicts
 	if (rsti_n && dut.d_redir_v)
 		mem.mem[16'hF2BC >> 2] <= mem.mem[16'hF2BC >> 2] + 32'd1;

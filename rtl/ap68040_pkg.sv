@@ -350,6 +350,27 @@ typedef struct packed {
 	logic [31:0] od;      // outer displacement
 } ea_t;
 
+// WinUAE fault_if_nonexisting_opmode: 1 = F-line (format $0, no side
+// effects), 2 = opmodes $78-$7F, which the 68040 reports as illegal
+function automatic logic [1:0] opmode_class(input logic [6:0] op);
+	case (op)
+		7'h05, 7'h07, 7'h0B, 7'h13, 7'h17, 7'h1B,
+		7'h29, 7'h2A, 7'h2B, 7'h2C, 7'h2D, 7'h2E, 7'h2F,
+		7'h39, 7'h3B, 7'h3C, 7'h3D, 7'h3E, 7'h3F,
+		7'h42, 7'h43, 7'h46, 7'h47,
+		7'h48, 7'h49, 7'h4A, 7'h4B, 7'h4C, 7'h4D, 7'h4E, 7'h4F,
+		7'h50, 7'h51, 7'h52, 7'h53, 7'h54, 7'h55, 7'h56, 7'h57,
+		7'h59, 7'h5B, 7'h5D, 7'h5F,
+		7'h61, 7'h65, 7'h69, 7'h6A, 7'h6B, 7'h6D, 7'h6E, 7'h6F,
+		7'h70, 7'h71, 7'h72, 7'h73, 7'h74, 7'h75, 7'h76, 7'h77:
+			opmode_class = 2'd1;
+		7'h78, 7'h79, 7'h7A, 7'h7B, 7'h7C, 7'h7D, 7'h7E, 7'h7F:
+			opmode_class = 2'd2;
+		default:
+			opmode_class = 2'd0;
+	endcase
+endfunction
+
 // predecode of a queue word taken as an operation word (computed as the
 // word enters the instruction queue, so D1 never decodes in its loop)
 typedef struct packed {

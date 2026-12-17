@@ -772,8 +772,10 @@ ap68040_fpif #(.FPU_REVISION(FPU_REVISION), .FPU_PIPE(FPU_PIPE)) fpif (
 	.ex_v(ex_v && ex_is_fp && !ex_fault && ex_u.exc == 8'd0), .sub(ex_u.cond),
 	.fuse(ex_u.sz == SZ_W), .eal(ex_u.sz == SZ_B),
 	.imm(ex_u.imm[7:0]), .immb(ex_u.imm_b[7:0]),
-	.av(ex_av), .bv(ex_bv), .aw(ex_a[15:0]), .bw(ex_b[15:0]),
-	.dw_a(dc2_a[15:0]), .dw_b(dc2_b[15:0]), .dw_ld(!stall_ex), .latch(ex_latch), .ea(ex_ea), .pc(ex_u.pc),
+	.av(ex_av), .bv(ex_bv), .aw(ex_u.target[31:16]), .bw(ex_u.target[15:0]),
+	.dw_a(dc2_u.target[31:16]), .dw_b(dc2_u.target[15:0]), .dw_ld(!stall_ex),
+	.latch((ex_u.mem == M_LD) ? ex_ld : ex_latch), .ea(ex_ea), .pc(ex_u.pc),
+	.ea_we(adv_ex && ex_u.op == OP_MOV && ex_u.mem == M_LD && ex_u.cond == 4'hA),
 	.safe(!wb_v || wb_fpchk), .adv(adv_ex), .kill(kill_now),
 	.hold(fp_hold), .res(fp_res), .dkill(fp_dkill), .taken(fp_taken),
 	.xvec(fp_xvec), .xfmt(fp_xfmt), .xnext(fp_xnext), .xaddr(fp_xaddr),
@@ -1366,7 +1368,7 @@ always_comb begin
 	endcase
 	// an FPU store whose result is not written (an enabled integer
 	// SNAN/OPERR, an unimplemented / unsupported store): its stores go
-	if (fp_stkill && ex_u.mem == M_ST && !ex_is_fp) ex_stkill = 1'b1;
+	if (fp_stkill && ex_u.mem == M_ST) ex_stkill = 1'b1;
 end
 
 // a store into the instruction stream just ahead (see EX -> WB).  Code

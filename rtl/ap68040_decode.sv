@@ -368,18 +368,21 @@ wire         rret  = (ph == PH_IDLE) ? (a0.rt == UA_RTS) : part_ret;
 wire         fpg   = (ph == PH_IDLE) ? (a0.rt == UA_FPU_GEN) : part_fpg;
 // its straight-line routine for the common forms (FPU_GEN's paths without
 // their jump words), else the record's own
+// an operand to FPn with an opmode the FPU interface accepts
+function automatic logic fp_ld(input logic [15:0] x);
+	fp_ld = (x[15:13] == 3'b010) && (x[12:10] != 3'd7) && (opmode_class(x[6:0]) == 2'd0);
+endfunction
 function automatic logic [9:0] fpu_k(input logic [15:0] x, input logic [3:0] m,
                                     input logic [9:0] dflt);
 	fpu_k = dflt;
-	if (x[15:13] == 3'b010 && x[12:10] != 3'd7 && m != EM_AN) begin
-		if (m == EM_DN) fpu_k = UA_FPU_K_IND;
+	if (fp_ld(x) && m != EM_AN) begin
+		if (m == EM_DN) fpu_k = UA_FPU_K_LD4;
 		else case (x[12:10])
-			3'd0, 3'd1: fpu_k = UA_FPU_K_IN4;
-			3'd6:       fpu_k = UA_FPU_K_IN1;
-			3'd4:       fpu_k = UA_FPU_K_IN2;
-			3'd5:       fpu_k = UA_FPU_K_IN8;
-			3'd2, 3'd3: fpu_k = UA_FPU_K_IN12;
-			default: ;
+			3'd6:       fpu_k = (m == EM_IMM) ? UA_FPU_K_LD4 : UA_FPU_K_LD1;
+			3'd4:       fpu_k = (m == EM_IMM) ? UA_FPU_K_LD4 : UA_FPU_K_LD2;
+			3'd5:       fpu_k = (m == EM_IMM) ? UA_FPU_K_IMM8 : UA_FPU_K_LD8;
+			3'd2, 3'd3: fpu_k = (m == EM_IMM) ? UA_FPU_K_IMM12 : UA_FPU_K_LD12;
+			default:    fpu_k = UA_FPU_K_LD4;
 		endcase
 	end
 	else if (x[15:13] == 3'b011 && m != EM_AN) begin
@@ -392,6 +395,13 @@ function automatic logic [9:0] fpu_k(input logic [15:0] x, input logic [3:0] m,
 			3'd2:       fpu_k = UA_FPU_K_OUT12;
 			default: ;
 		endcase
+	end
+	else if (x[15:14] == 2'b11 && !x[11] && x[7:0] != 8'd0) begin
+		// FMOVEM, a static list: by its direction and register count
+		logic [3:0] n;
+		n = 4'd7;
+		for (int i = 0; i < 8; i++) n = n + {3'd0, x[i]};   // n - 1, in the low bits
+		fpu_k = UA_FPU_KMV | {5'd0, x[13], n[2:0], 1'b0};
 	end
 endfunction
 wire  [31:0] bt_d2 = bt_tgt - qpc - 32'd2;
@@ -546,12 +556,18 @@ always_comb begin
 				          win[0], win[1], win[2], win[3], win[4]);
 				if (ph == PH_EA0) nrec.ea0 = e; else nrec.ea1 = e;
 			end
-			// an FPU immediate is read from the instruction stream by the
-			// microcode: its address follows the extension word (the
-			// operation word says FPU: the record's routine is past the
-			// first word D1 resolves)
-			if (ph == PH_EA0 && nrec.ea0.m == EM_IMM && part.opw[15:6] == 10'b1111_0010_00)
-				nrec.ea0.bd = part.pc + 32'd4;
+			// an FPU immediate: an operand's long words go with the record
+			// (fpu_k), anything else (control registers) is read from the
+			// instruction stream by the microcode, after the extension word
+			// (the operation word says FPU: the record's routine is past
+			// the first word D1 resolves)
+			if (ph == PH_EA0 && nrec.ea0.m == EM_IMM && part.opw[15:6] == 10'b1111_0010_00) begin
+				if (fp_ld(part.ext1)) begin
+					nrec.ea0.od = {win[2], win[3]};
+					nrec.imm    = {win[4], win[5]};
+				end
+				else nrec.ea0.bd = part.pc + 32'd4;
+			end
 			if (ph == PH_EA0 && has_ext(part_pd.i1) && !flt) begin
 				go_part = 1'b1;
 				nph     = PH_EA1;

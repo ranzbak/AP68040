@@ -10,16 +10,17 @@
 // flight (WB empty), so no FPU side effect is ever taken back by an older //
 // exception.  Sub-operation in uop.cond:                                  //
 //                                                                          //
-//   CHK   first uop of every FPU instruction (A = extension word, B =     //
-//         operation word): waits for a background operation, delivers a  //
+//   CHK   first uop of every FPU instruction (the extension and operation //
+//         words in uop.target): waits for a background operation, delivers a//
 //         pending arithmetic exception (pre-instruction: format $0, PC =  //
 //         this instruction), latches the words, raises the encoding       //
 //         faults (F-line, illegal, unimplemented EA) before any side      //
-//         effect, and records FPIAR where the 68040 does                  //
+//         effect, and records FPIAR where the 68040 does.  Fused (sz W):  //
+//         the last uop of FPm/<ea>/Dn/#imm to FPn, DISP in the same visit //
 //   EAL   latches the operand address (for later exception frames)        //
 //   DISP  the FPU operation: FPm/<ea>/Dn to FPn, FMOVECR, FPn to <ea>;    //
 //         A, B and the latch carry the operand's long words               //
-//   GET   long word 1 or 2 (imm) of a store result or an FMOVEM register //
+//   GET   long word 1 or 2 (imm 4, 8) of a store result or FMOVEM register//
 //   END   last uop of a store, FMOVEM, FSAVE or FRESTORE: raises a store  //
 //         exception after the stores, acknowledges FSAVE, applies         //
 //         FRESTORE                                                        //
@@ -27,7 +28,8 @@
 //         1 FPSR, 2 FPIAR; a slot not in the list does nothing)           //
 //   LIST  FMOVEM: latches the register list (static, or Dn = A);          //
 //         result: the signed byte adjustment of (An)+ / -(An)             //
-//   MVR   MVW   FMOVEM: raw register read / write of the next slot        //
+//   MVR   MVW   FMOVEM: raw register read / write of the next slot; with a//
+//         static list (CHK latches it: mv_l) of the next register in it   //
 //   COND  FBcc / FScc / FTRAPcc;  DBCC  FDBcc (B = Dn)                     //
 //   SV0   SVW   FSAVE: frame size (signed for -(An)) / frame word imm/4   //
 //   RS0   RSW   FRESTORE: header check, frame size / frame word immb/4    //
@@ -54,19 +56,20 @@ module ap68040_fpif
 	// the uop in EX
 	input  logic        ex_v,           // an OP_FPU uop is in EX
 	input  logic  [3:0] sub,
-	input  logic        fuse,           // CHK: dispatch in the same uop (FPm to FPn)
+	input  logic        fuse,           // CHK: dispatch in the same uop
+	input  logic        ea_we,          // an operand's first load leaves EX: latch its EA
 	input  logic        eal,            // CHK: latch the EA as well (EAL in the same uop)
 	input  logic  [7:0] imm,            // operand A constant
 	input  logic  [7:0] immb,           // operand B constant
 	input  logic [31:0] av,
 	input  logic [31:0] bv,
-	input  logic [15:0] aw,             // av, bv without the memory operand
-	input  logic [15:0] bw,             // (CHK's words: registers, no mux)
+	input  logic [15:0] aw,             // CHK's words: extension, operation
+	input  logic [15:0] bw,             // (registers, no mux)
 	input  logic [15:0] dw_a,           // the same words of the uop entering
 	input  logic [15:0] dw_b,           // EX (DC2's), and EX not holding
 	input  logic        dw_ld,          // (DC2 moving on or EX emptying: the
 	                                    // decode is of the uop EX has next)
-	input  logic [31:0] latch,
+	input  logic [31:0] latch,          // the operand's third long word
 	input  logic [31:0] ea,             // the uop's EA (EAL)
 	input  logic [31:0] pc,
 	input  logic        safe,           // no older uop is in flight
@@ -131,27 +134,6 @@ function automatic logic nice_mem(input logic [95:0] d, input logic [2:0] f);
 		3'd2: nice_mem = (d[63:0] == 64'd0) ? (d[94:80] != 15'h7FFF)
 		                 : (d[63] && d[94:80] >= 15'd16323 && d[94:80] <= 15'd16443);
 		default: nice_mem = 1'b0;
-	endcase
-endfunction
-
-// WinUAE fault_if_nonexisting_opmode: 1 = F-line (format $0, no side
-// effects), 2 = opmodes $78-$7F, which the 68040 reports as illegal
-function automatic logic [1:0] opmode_class(input logic [6:0] op);
-	case (op)
-		7'h05, 7'h07, 7'h0B, 7'h13, 7'h17, 7'h1B,
-		7'h29, 7'h2A, 7'h2B, 7'h2C, 7'h2D, 7'h2E, 7'h2F,
-		7'h39, 7'h3B, 7'h3C, 7'h3D, 7'h3E, 7'h3F,
-		7'h42, 7'h43, 7'h46, 7'h47,
-		7'h48, 7'h49, 7'h4A, 7'h4B, 7'h4C, 7'h4D, 7'h4E, 7'h4F,
-		7'h50, 7'h51, 7'h52, 7'h53, 7'h54, 7'h55, 7'h56, 7'h57,
-		7'h59, 7'h5B, 7'h5D, 7'h5F,
-		7'h61, 7'h65, 7'h69, 7'h6A, 7'h6B, 7'h6D, 7'h6E, 7'h6F,
-		7'h70, 7'h71, 7'h72, 7'h73, 7'h74, 7'h75, 7'h76, 7'h77:
-			opmode_class = 2'd1;
-		7'h78, 7'h79, 7'h7A, 7'h7B, 7'h7C, 7'h7D, 7'h7E, 7'h7F:
-			opmode_class = 2'd2;
-		default:
-			opmode_class = 2'd0;
 	endcase
 endfunction
 
@@ -301,6 +283,7 @@ logic [31:0] sx_addr;
 logic        sx_kill;          // the stores are suppressed
 logic  [7:0] list;             // FMOVEM: the register list
 logic        mv_lsb, mv_rev, mv_st, mv_m1;
+logic        mv_l;             // only the list's registers are visited (mv_slots: those left)
 logic  [2:0] slot;
 logic        mvr_wait;         // MVR: the raw read port's set-up cycle
 logic        crr_wait;         // CRR: the control register read's cycle
@@ -335,7 +318,7 @@ wire  [2:0] crl      = (ext[12:10] == 3'd0) ? 3'b001 : ext[12:10];
 //--------------------------------------------------------------------------
 // CHK: the encoding faults, in the 68040's order (old core S_FPU_DEC)
 //--------------------------------------------------------------------------
-// (a function of the two words: CHK's are immediates, known in DC2, so the
+// (a function of the two words: CHK's come with the uop, known in DC2, so the
 // decode is registered as the uop enters EX -- off the hold and exception
 // paths; the live decode checks it in simulation)
 function automatic logic [5:0] chk_dec(input logic [15:0] ow, input logic [15:0] ew);
@@ -524,11 +507,11 @@ endfunction
 //--------------------------------------------------------------------------
 wire chk_pend = pend && !chk_fs;     // (CHK's) FSAVE/FRESTORE: their own rules
 // uops with no FPU side effect need not wait to be the oldest: GET reads
-// the latched result; END of an instruction with no store exception
+// the latched result, MVR an FP register; END of an instruction with no store exception
 // pending and not FSAVE/FRESTORE does nothing (a fault of an older uop
 // discards it with the rest)
 // (END's instruction is the latched one: fsr_q, not the opcode decode)
-wire nosafe = (sub == FC_GET) || (sub == FC_END && !sx_v && !fsr_q);
+wire nosafe = (sub == FC_GET) || (sub == FC_MVR) || (sub == FC_END && !sx_v && !fsr_q);
 // synthesis translate_off
 always_ff @(posedge clk)
 	if (nreset && ex_v && sub == FC_END && fsr_q != (is_fsave || is_frest)) begin
@@ -569,11 +552,11 @@ always_comb begin
 					// dispatched (below): DISP's outcome
 					if (f_unimp) begin
 						xvec = VEC_FLINE; xfmt = 4'd2; xnext = 1'b1;
-						xaddr = pc; xcommit = 1'b1;
+						xaddr = eav ? eaa : pc; xcommit = 1'b1;
 					end
 					else if (f_unsupp) begin
 						xvec = VEC_UNSUP; xfmt = 4'd3; xnext = 1'b1;
-						xaddr = 32'd0; xcommit = 1'b1;
+						xaddr = eav ? eaa : 32'd0; xcommit = 1'b1;
 					end
 					else if (f_excreq || fx_q) ;   // pending: the instruction completes
 					else if (!(f_accepted || f_done || f_pdone)) hold = 1'b1;
@@ -591,7 +574,9 @@ always_comb begin
 			FC_DISP: begin
 				if (ocl == 3'b011) begin
 					// a store: its outcome first; its exception comes from END
-					if (!done_q) hold = 1'b1;
+					// (a clean one leaves as it is done; the rest the cycle
+					// after, when sx_kill can hold back the stores)
+					if (!done_q && !(go && f_done && !f_excreq && !f_unimp && !f_unsupp)) hold = 1'b1;
 					if (ea_dn) begin
 						case (fmt)
 							3'd4:    res_g = {bv[31:16], f_dout[95:80]};
@@ -617,7 +602,7 @@ always_comb begin
 				else if (go && (f_excreq || fx_q)) ;   // pending: the instruction completes
 				else if (!(go && (f_accepted || f_done || f_pdone))) hold = 1'b1;
 			end
-			FC_GET: res_g = (imm[1:0] == 2'd1) ? get_q[63:32] : get_q[31:0];
+			FC_GET: res_g = imm[2] ? get_q[63:32] : get_q[31:0];
 			FC_END: begin
 				if (sx_v) begin
 					xvec = sx_vec; xfmt = sx_fmt; xnext = 1'b1; xaddr = sx_addr;
@@ -694,7 +679,7 @@ always_comb begin
 				default: res = f_dout[95:64];
 			endcase
 		end
-		FC_GET:  res = (imm[1:0] == 2'd1) ? get_q[63:32] : get_q[31:0];
+		FC_GET:  res = imm[2] ? get_q[63:32] : get_q[31:0];
 		FC_CRR:  res = f_crrd;
 		FC_LIST: res = ext_q[11] ? lst_dyn(opw_q, av[7:0]) : lst_q;
 		FC_MVR:  res = mv_rev ? f_fmrd[31:0] : f_fmrd[95:64];
@@ -754,9 +739,38 @@ always_comb begin
 			n_fmt   = fmt;
 		end
 		FC_MVR: if (!mvr_wait) n_srcr = cur_reg;
+		FC_GET: if (mv_l)      n_srcr = cur_reg;    // (the next register, ahead of its MVR)
 		default: ;
 	endcase
 end
+
+// FMOVEM: the list l, its registers in slot order, and the first of them
+// (LIST starts at slot 0 instead, and visits all eight)
+function automatic logic [2:0] ffs8(input logic [7:0] m);
+	ffs8 = 3'd0;
+	for (int k = 7; k >= 0; k--) if (m[k]) ffs8 = 3'(k);
+endfunction
+function automatic logic [7:0] slots_of(input logic [7:0] l, input logic lsb);
+	for (int k = 0; k < 8; k++) slots_of[k] = l[slot_bit(3'(k), lsb)];
+endfunction
+task automatic mv_begin(input logic [7:0] l);
+	list     <= l;
+	mv_slots <= slots_of(l, ext[13] && ea_pd);
+	slot     <= ffs8(slots_of(l, ext[13] && ea_pd));
+	mv_st    <= ext[13];
+	mv_m1    <= ext[12];
+	mv_lsb   <= ext[13] && ea_pd;
+	mv_rev   <= ext[13] && (ext[12] == ea_pd);
+endtask
+// ... and on to the next
+wire [7:0] mv_rest = mv_slots & (mv_slots - 8'd1);
+task automatic mv_next();
+	if (mv_l) begin
+		mv_slots <= mv_rest;
+		slot     <= ffs8(mv_rest);
+	end
+	else slot <= slot + 3'd1;
+endtask
 
 always_ff @(posedge clk) begin
 	if (!nreset) begin
@@ -764,7 +778,7 @@ always_ff @(posedge clk) begin
 		bg <= 1'b0; pend <= 1'b0; pend_vec <= '0; fresh <= 1'b0;
 		go <= 1'b0; done_q <= 1'b0; fx_q <= 1'b0; eaa <= '0; eav <= 1'b0;
 		sx_v <= 1'b0; sx_vec <= '0; sx_fmt <= '0; sx_addr <= '0; sx_kill <= 1'b0;
-		list <= '0; mv_slots <= '0; mv_lsb <= 1'b0; mv_rev <= 1'b0; mv_st <= 1'b0; mv_m1 <= 1'b0;
+		list <= '0; mv_slots <= '0; mv_lsb <= 1'b0; mv_rev <= 1'b0; mv_st <= 1'b0; mv_m1 <= 1'b0; mv_l <= 1'b0;
 		slot <= '0; mvr_wait <= 1'b0; crr_wait <= 1'b0; get_q <= '0;
 		sv_kind <= '0; rs_kind <= '0;
 		f_req <= 1'b0; f_crwe <= 1'b0; f_iawe <= 1'b0; f_bsun <= 1'b0; f_fmwe <= 1'b0; f_rst <= 1'b0;
@@ -810,14 +824,18 @@ always_ff @(posedge clk) begin
 		f_aok  <= f_okvn[n_srcr];
 		f_bok  <= f_okvn[n_dstr];
 
+		if (ea_we) eaa <= ea;
 		if (act) case (sub)
 			FC_CHK: if (fuse && !go && !(bg && !f_end) && !chk_pend && !chk_x) begin
-				// FPm to FPn: CHK's latching and DISP's request at once
+				// CHK's latching and DISP's request at once
 				opw_q   <= opw;
 				fsr_q   <= is_fsave || is_frest;
 				lst_q   <= lst_of(opw, ext);
 				ext_q   <= ext;
-				eav     <= 1'b0;
+				// (an operand of one long word or less is this uop's own
+				// access; a longer one's first load has latched the address)
+				eav     <= (ocl == 3'b010) && !ea_dn && !ea_imm;
+				if (fp_bytes(fmt) <= 4'd4) eaa <= ea;
 				sx_v    <= 1'b0;
 				sx_kill <= 1'b0;
 				done_q  <= 1'b0;
@@ -847,6 +865,10 @@ always_ff @(posedge clk) begin
 				sx_kill <= 1'b0;
 				go    <= 1'b0;
 				done_q <= 1'b0;
+				// FMOVEM with a static list (eal: its routine)
+				mv_l     <= eal && (ocl[2:1] == 2'b11);
+				mvr_wait <= 1'b0;
+				mv_begin(ext[7:0]);
 				if (chk_pend) pend <= 1'b0;
 				// the encodings that fault after recording FPIAR.  The
 				// conditionals (FBcc FScc FDBcc FTRAPcc) leave it alone:
@@ -915,14 +937,8 @@ always_ff @(posedge clk) begin
 				f_crwd  <= av;
 			end
 			FC_LIST: if (adv) begin
-				list   <= l_now;
-				for (int k = 0; k < 8; k++)
-					mv_slots[k] <= l_now[slot_bit(3'(k), ext[13] && ea_pd)];
-				mv_st  <= ext[13];
-				mv_m1  <= ext[12];
-				mv_lsb <= ext[13] && ea_pd;
-				mv_rev <= ext[13] && (ext[12] == ea_pd);
-				slot   <= 3'd0;
+				mv_begin(l_now);
+				slot <= 3'd0;
 			end
 			FC_MVR: begin
 				if (!mvr_wait) begin
@@ -932,16 +948,17 @@ always_ff @(posedge clk) begin
 				else if (adv) begin
 					get_q    <= mv_rev ? {f_fmrd[31:0], f_fmrd[63:32], f_fmrd[95:64]} : f_fmrd;
 					mvr_wait <= 1'b0;
-					slot     <= slot + 3'd1;
+					mv_next();
 				end
 			end
+			FC_GET: if (mv_l) mvr_wait <= 1'b1;
 			FC_MVW: if (adv) begin
 				if (cur_on) begin
 					f_fmsel <= cur_reg;
 					f_fmwe  <= 1'b1;
 					f_din   <= {av, bv, latch};
 				end
-				slot <= slot + 3'd1;
+				mv_next();
 			end
 			FC_COND, FC_DBCC: if (adv) begin
 				logic [5:0] pred;
