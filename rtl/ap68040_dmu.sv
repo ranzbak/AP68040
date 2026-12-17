@@ -684,8 +684,8 @@ always_ff @(posedge clk) begin
 	xo = xlate(m1.a, m1.smode, m1_wr, fc_tt(m1.fc) == TT_ALT, atc_hit, atc_e,
 	           tq_a[0], tq_a[1], tq_a[2], tq_a[3], lvd_q);
 	// (while the engine steals the ATC's main port, xlate sees its address,
-	// not DC1's: DC1 waits then)
-	if (nreset && !steal && m1.ack == 2'd0 && m1.v && !m1_stale &&
+	// not DC1's, then and the clock after: DC1 waits, dm_hold1)
+	if (nreset && !steal && !steal_q && m1.ack == 2'd0 && m1.v && !m1_stale &&
 	    (xo.hit != x_dc1.hit || (xo.hit && xo.way != x_dc1.way)))
 	begin
 		$display("FAIL: DMU: the parallel tag compare says hit=%b way=%0d, xlate hit=%b way=%0d",
