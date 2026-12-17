@@ -36,6 +36,7 @@ module ap68040_decode
 	input  logic        ras_rv,         // ... with the return stack to restore
 	input  logic  [2:0] ras_rtp,
 	input  logic  [3:0] ras_rn,
+	input  logic [GHB-1:0] ras_rgh,     // ... and the branch history
 
 	input  logic [15:0] win [8],
 	input  logic  [7:0] win_flt,
@@ -67,7 +68,7 @@ module ap68040_decode
 
 	// Bcc history training (from EX)
 	input  logic        bht_we,
-	input  logic  [7:0] bht_wa,
+	input  logic [BHT_AW-1:0] bht_wa,
 	input  logic        bht_dis,        // ... the branch went against the static rule
 	// loop exit training (from EX): a backward Bcc/DBcc, taken or not
 	input  logic        lp_we,
@@ -402,10 +403,14 @@ always @(posedge clk)
 ph_t         nph;
 
 // Branch prediction at D1 (the back end verifies every prediction in EX):
-//  * Bcc: the static rule (backward taken), overruled by a 256-entry
-//    history table of 2-bit counters indexed by PC[8:1].  A counter counts
-//    how often the branch disagreed with the static rule, so the power-up
-//    zeros mean "static"; at 2 or more the prediction is inverted.
+//  * Bcc, DBcc: the static rule (backward taken), overruled by a table of
+//    2-bit counters indexed by the PC and the outcomes of the last
+//    conditional branches (BHT_AW, GHB).  A counter counts how often the
+//    branch disagreed with the static rule, so the power-up zeros mean
+//    "static"; at 2 or more the prediction is inverted.  D1 shifts its
+//    prediction into the history (ghr) as the record leaves; each record
+//    carries the history it was decoded with, which EX trains with and a
+//    back-end redirect restores (with the outcome).
 //  * JSR/JMP to an absolute or PC-relative address: the target.
 //  * RTS: an 8-entry return stack, pushed by BSR/JSR records, popped by
 //    RTS records (not repaired after a redirect: a wrong entry only costs
@@ -413,8 +418,10 @@ ph_t         nph;
 //  * JSR/JMP through a register: the fetch BTB's target, which EX writes
 //    (jt_*) whenever one goes elsewhere; without an entry, not predicted.
 logic  [1:0] bht_q;
-ap68040_lutram #(.AW(8), .DW(2)) bht (
-	.clk(clk), .we(bw_we), .waddr(bw_wa), .wdata(bw_wd), .raddr(qpc[8:1]), .q(bht_q)
+logic [GHB-1:0] ghr;
+ap68040_lutram #(.AW(BHT_AW), .DW(2)) bht (
+	.clk(clk), .we(bw_we), .waddr(bw_wa), .wdata(bw_wd),
+	.raddr(qpc[BHT_AW:1] ^ BHT_AW'(ghr)), .q(bht_q)
 );
 // training counts from the table's current value (a copy read at the
 // training address), not from the value D1 read when it decoded the
@@ -426,14 +433,14 @@ ap68040_lutram #(.AW(8), .DW(2)) bht (
 // not in what it returns: that write's value is taken instead.
 logic  [1:0] bht_t, bht_c, bht_nd;
 logic        bw_we;
-logic  [7:0] bw_wa;
+logic [BHT_AW-1:0] bw_wa;
 logic  [1:0] bw_wd;
 logic        tr_v, tr_dis;           // the training request, a clock on
-logic  [7:0] tr_a;
+logic [BHT_AW-1:0] tr_a;
 logic        wq_v;                   // the write of the clock before
-logic  [7:0] wq_a;
+logic [BHT_AW-1:0] wq_a;
 logic  [1:0] wq_d;
-ap68040_sdpr #(.AW(8), .DW(2)) bht_tr (
+ap68040_sdpr #(.AW(BHT_AW), .DW(2)) bht_tr (
 	.clk(clk), .we(bw_we), .waddr(bw_wa), .wdata(bw_wd), .raddr(bht_wa), .q(bht_t)
 );
 assign bht_c  = (wq_v && wq_a == tr_a) ? wq_d : bht_t;
@@ -679,7 +686,6 @@ always_comb begin
 			pcrel   = 1'b1;
 			teq     = (disp == bt_d2);
 			nrec.bst = disp[31];
-			nrec.bhc = bht_q;
 			nredir  = (a0.rt == UA_BSR) || (opw[11:8] == 4'h0) || (disp[31] ^ bht_q[1]);
 			lp_br   = (a0.rt == UA_BCC) && (opw[11:9] != 3'd0) && disp[31];
 			lp_ovr  = lp_br && lp_exit;
@@ -714,7 +720,7 @@ always_comb begin
 			nrec.bst = disp[31];
 			lp_br   = disp[31];
 			lp_ovr  = lp_br && lp_exit;
-			nredir  = disp[31] && !lp_exit;
+			nredir  = (disp[31] ^ bht_q[1]) && !lp_ovr;
 		end
 		else if (a0.rt == UA_FBCC) begin
 			disp    = opw[6] ? {win[1], win[2]} : sx16(win[1]);
@@ -811,6 +817,7 @@ always_comb begin
 	nrec_q.ras.v  = 1'b1;
 	nrec_q.ras.tp = ras_tp;
 	nrec_q.ras.n  = ras_n;
+	nrec_q.ras.gh = ghr;
 	nrec_q.ras.k  = (nrec.exc != 8'd0) ? 2'd0 :
 	                rcall ? 2'd1 :
 	                (rret && ras_n != 4'd0) ? 2'd2 : 2'd0;
@@ -948,6 +955,7 @@ always_ff @(posedge clk) begin
 		part_fpg   <= 1'b0;
 		ras_tp     <= '0;
 		ras_n      <= '0;
+		ghr        <= '0;
 	end
 	else begin
 		d_redir_v  <= 1'b0;
@@ -993,6 +1001,8 @@ always_ff @(posedge clk) begin
 		// return
 		if (rcall) ras[ras_tp + 3'd1] <= nrec_npc;
 		if (push && nrec_q.exc == 8'd0) begin
+			if (ph == PH_IDLE && ((a0.rt == UA_BCC && opw[11:9] != 3'd0) || a0.rt == UA_DBCC))
+				ghr <= {ghr[GHB-2:0], nrec.pred};
 			if (rcall) begin
 				ras_tp <= ras_tp + 3'd1;
 				if (ras_n != 4'd8) ras_n <= ras_n + 4'd1;
@@ -1067,6 +1077,7 @@ always_ff @(posedge clk) begin
 			if (ras_rv) begin
 				ras_tp <= ras_rtp;
 				ras_n  <= ras_rn;
+				ghr    <= ras_rgh;
 			end
 			ph         <= PH_IDLE;
 			d_redir_v  <= 1'b0;

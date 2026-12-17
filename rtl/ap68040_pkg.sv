@@ -117,6 +117,11 @@ localparam int CTW = 28 - CSB;
 localparam int BTB_AW = 8;
 localparam int BTB_TW = 30 - BTB_AW;
 
+// Bcc/DBcc history: 2**BHT_AW counters, indexed by PC[BHT_AW:1] with the
+// outcomes of the last GHB conditional branches XORed into its low bits
+localparam int BHT_AW = 10;
+localparam int GHB    = 8;
+
 localparam logic [7:0] EXC_IFS  = 8'd1;    // speculative fetch, bus error
 localparam logic [7:0] EXC_IFB  = 8'd2;    // demand fetch, bus error
 localparam logic [7:0] EXC_IFSA = 8'hFD;   // speculative fetch, ATC fault
@@ -206,6 +211,7 @@ typedef struct packed {
 	logic  [1:0] k;         // 1 pushed (BSR/JSR), 2 popped (RTS)
 	logic  [2:0] tp;
 	logic  [3:0] n;
+	logic [GHB-1:0] gh;     // ... and the branch history it was decoded with
 } ras_snap_t;
 
 typedef struct packed {
@@ -262,8 +268,7 @@ typedef struct packed {
 	logic  [2:0] br;
 	logic [31:0] target;
 	logic        pred;      // the front end followed target
-	logic        bst;       // Bcc: static prediction, and the history counter
-	logic  [1:0] bhc;       // D1 read (trained in EX)
+	logic        bst;       // Bcc/DBcc: the static prediction (trained in EX)
 	// exceptions and control
 	logic  [7:0] exc;       // decode-time exception vector, 0 = none
 	logic        exr;        // an exception routine's uop: pc/npc are not an
@@ -379,8 +384,7 @@ typedef struct packed {
 	logic [31:0] target;  // PC-relative branch target
 	logic        pred;    // the front end followed target
 	logic        t0;      // on the 68040 T0 trace list
-	logic        bst;     // Bcc: the static prediction (backward taken)
-	logic  [1:0] bhc;     // Bcc: its history counter as D1 read it
+	logic        bst;     // Bcc/DBcc: the static prediction (backward taken)
 	ras_snap_t   ras;     // D1's return stack before this instruction
 	logic        c_v;     // a companion: the one-word instruction that follows,
 	logic [15:0] c_opw;   // ... its operation word (see s1_t),

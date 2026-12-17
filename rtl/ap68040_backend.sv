@@ -51,6 +51,7 @@ module ap68040_backend
 	output logic        ras_rv,         // D1's return stack to restore with it
 	output logic  [2:0] ras_rtp,
 	output logic  [3:0] ras_rn,
+	output logic [GHB-1:0] ras_rgh,    // ... and the branch history
 
 	// exception entry for the sequencer
 	output logic        exc_go,         // pulse: run the exception routine
@@ -88,7 +89,7 @@ module ap68040_backend
 	output logic  [3:0] pst_st,         // the present status otherwise
 	output logic        irq_pending,    // IPEND: a request beats the mask
 	output logic        bht_we,         // Bcc history training (decode's table)
-	output logic  [7:0] bht_wa,
+	output logic  [BHT_AW-1:0] bht_wa,
 	output logic        bht_dis,        // ... the branch went against the static rule
 	output logic        lp_we,          // loop exit training (decode's table)
 	output logic [11:0] lp_wa,
@@ -652,15 +653,19 @@ assign dm_s1      = DUAL && dc2_v && dc2_s.v && dc2_s.ld;
 
 
 
-// Bcc history: the counter counts disagreement with the static rule
-// (saturating 0..3); trained as the branch leaves EX, written a cycle
+// Bcc and DBcc history: the counter counts disagreement with the static
+// rule (saturating 0..3), found by the address and the history the branch
+// was decoded with; trained as the branch leaves EX, written a cycle
 // later unless that cycle flushes (the branch was on a wrong path: an
 // older uop at WB redirected or trapped as it left EX)
+function automatic logic cond_br(input uop_t u);      // (cond 0: BRA)
+	cond_br = (u.op == OP_BCC && u.br == BR_COND && u.cond != 4'd0) || (u.op == OP_DBCC);
+endfunction
 wire        bht_agree = (ex_taken == ex_u.bst);
 logic       bht_we_q;
 always_ff @(posedge clk) begin
-	bht_we_q <= nreset && adv_ex && ex_u.op == OP_BCC && ex_u.br == BR_COND;
-	bht_wa   <= ex_u.pc[8:1];
+	bht_we_q <= nreset && adv_ex && cond_br(ex_u);
+	bht_wa   <= ex_u.pc[BHT_AW:1] ^ BHT_AW'(ex_u.ras.gh);
 	bht_dis  <= !bht_agree;
 end
 assign bht_we = bht_we_q && !flush;
@@ -1742,6 +1747,10 @@ function automatic logic [6:0] ras_after(input ras_snap_t r);
 		default: ras_after = {r.tp, r.n};
 	endcase
 endfunction
+// ... and the branch history after it
+function automatic logic [GHB-1:0] gh_after(input uop_t u, input logic taken);
+	gh_after = cond_br(u) ? {u.ras.gh[GHB-2:0], taken} : u.ras.gh;
+endfunction
 
 always_ff @(posedge clk) begin
 	// (AG's uop PC and the continued MOVEM's PC as they will be: their
@@ -1834,6 +1843,7 @@ always_ff @(posedge clk) begin
 		redir_pc <= 32'd0;
 		ras_rtp <= '0;
 		ras_rn <= '0;
+		ras_rgh <= '0;
 	end
 	else begin
 		//------------------------------------------------------------------
@@ -2044,6 +2054,7 @@ dc1_a1  <= ag_s.agop ? ag1_val :
 			// late early-redirect decision is not its enable; WB's later
 			// loads take precedence)
 			{ras_rtp, ras_rn} <= ras_after(ex_u.ras);
+			ras_rgh     <= gh_after(ex_u, ex_taken);
 			if (ex_early) begin
 				fe_flush    <= 1'b1;
 				redir_v     <= 1'b1;
@@ -2227,6 +2238,7 @@ dc1_a1  <= ag_s.agop ? ag1_val :
 					redir_pc <= wb_redir_pc;
 					ras_rv   <= wb_u.ras.v;
 					{ras_rtp, ras_rn} <= ras_after(wb_u.ras);
+					ras_rgh  <= gh_after(wb_u, wb_cof);
 				end
 				// the front file restarts from the back one (fv cleared below)
 				ccr_f <= wb_sr_we ? wb_sr_new[4:0] : wb_ccr;
@@ -2251,6 +2263,7 @@ dc1_a1  <= ag_s.agop ? ag1_val :
 			redir_pc <= wb_u.pc;
 			ras_rv   <= wb_u.ras.v;
 			{ras_rtp, ras_rn} <= {wb_u.ras.tp, wb_u.ras.n};
+			ras_rgh  <= wb_u.ras.gh;
 			ccr_f    <= ccr_b;
 			rt_armed <= 1'b1;
 			rt_pc    <= wb_u.pc;

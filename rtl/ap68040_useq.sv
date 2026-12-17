@@ -345,7 +345,6 @@ always_comb begin
 	nu.target = src.target;
 	nu.pred   = src.pred && (uw.br != BR_NONE);
 	nu.bst    = src.bst;
-	nu.bhc    = src.bhc;
 	nu.ser    = uw.ser;
 	// FMOVEM / FMOVE of control registers to memory are T0 trace points
 	// FMOVEM / FMOVE of control registers to memory are T0 trace points

@@ -298,7 +298,7 @@ logic  [1:0] dm_mem, dm_msz;
 logic  [2:0] dm_fc;
 logic        dm_lock, dm_locke, dm_wi, dm_super, dm_noalloc, dm_pastc, dm_older, dm_s1;
 logic        bht_we, tw_busy;
-logic  [7:0] bht_wa;
+logic [BHT_AW-1:0] bht_wa;
 logic        bht_dis;
 logic        lp_we, lp_tk, lp_mp;
 logic [11:0] lp_wa;
@@ -322,7 +322,7 @@ ap68040_backend #(.FPU_REVISION(FPU_REVISION), .FPU_PIPE(FPU_PIPE), .EARLY_RES(E
 	.clk(clk), .nreset(nreset),
 	.in_v(uq_n != 2'd0), .in_u(uq0), .in_s(uq0s), .in_rdy(uo_rdy),
 	.redir_v(redir_v), .redir_pc(redir_pc), .flush(flush), .fe_flush(fe_flush),
-	.ras_rv(ras_rv), .ras_rtp(ras_rtp), .ras_rn(ras_rn),
+	.ras_rv(ras_rv), .ras_rtp(ras_rtp), .ras_rn(ras_rn), .ras_rgh(ras_rgh),
 	.exc_go(exc_go), .exc_pend(exc_pend), .exc_kind(exc_kind), .exc_ssp(exc_ssp),
 	.ucond_v(ucond_v), .ucond(ucond),
 	.sr(sr), .vbr(vbr), .cacr(cacr), .sfc(sfc), .dfc(dfc),
@@ -412,6 +412,7 @@ logic [30:0] d_ras;
 logic        ras_rv;
 logic  [2:0] ras_rtp;
 logic  [3:0] ras_rn;
+logic [GHB-1:0] ras_rgh;
 logic  [2:0] d_ras_tp;
 logic  [3:0] d_ras_n;
 pd_t         pd0, pd0_n;
@@ -469,7 +470,7 @@ assign b_wdata[1] = '0;
 
 ap68040_decode #(.LOOP_PRED(LOOP_PRED), .DUAL(DUAL), .S1_LDTK(S1_LDTK)) dec (
 	.clk(clk), .nreset(nreset), .flush(fe_flush), .dbg_d(dbg_d), .dbg_pd(dbg_pd),
-	.ras_rv(ras_rv), .ras_rtp(ras_rtp), .ras_rn(ras_rn),
+	.ras_rv(ras_rv), .ras_rtp(ras_rtp), .ras_rn(ras_rn), .ras_rgh(ras_rgh),
 	.win(win), .win_flt(win_flt), .win_fdem(win_fdem), .win_fatc(win_fatc),
 	.win_bt(win_bt), .win_s1(win_s1), .bt_tgt(bt_tgt),
 	.pd0(pd0), .pd0_n(pd0_n), .qcnt(qcnt), .qpc(qpc), .q_odd(q_odd),
