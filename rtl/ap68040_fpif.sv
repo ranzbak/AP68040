@@ -1032,6 +1032,9 @@ always_ff @(posedge clk) begin
 		if (act && adv && sub == FC_DISP) go <= 1'b0;
 		if (kill) begin
 			go <= 1'b0; mvr_wait <= 1'b0; crr_wait <= 1'b0;
+			// (a store that faults ends here: its own exception goes with it,
+			// and the access error's frame must not be held back)
+			sx_v <= 1'b0; sx_kill <= 1'b0;
 		end
 	end
 end
