@@ -302,6 +302,8 @@ logic  [7:0] bht_wa;
 logic        bht_dis;
 logic        lp_we, lp_tk, lp_mp;
 logic [11:0] lp_wa;
+logic        jt_we, jt_two, jt_call;
+logic [31:1] jt_pc, jt_tgt;
 logic        dm_dc2_rdy, dm_fault, dm_st_v, dm_st_rdy, dm_st_fault;
 logic        rte_cont;
 logic [31:0] dm_ldata, dm_faddr, dm_st_data, dm_ldata_al;
@@ -328,6 +330,7 @@ ap68040_backend #(.FPU_REVISION(FPU_REVISION), .FPU_PIPE(FPU_PIPE), .EARLY_RES(E
 	.dm_fc(dm_fc), .dm_lock(dm_lock), .dm_locke(dm_locke), .dm_wi(dm_wi), .dm_super(dm_super), .dm_noalloc(dm_noalloc), .dm_pastc(dm_pastc), .dm_ack(dm_ack), .dm_older(dm_older), .dm_s1(dm_s1),
 	.bht_we(bht_we), .bht_wa(bht_wa), .bht_dis(bht_dis),
 	.lp_we(lp_we), .lp_wa(lp_wa), .lp_tk(lp_tk), .lp_mp(lp_mp), .sn_ihit(sn_ihit),
+	.jt_we(jt_we), .jt_pc(jt_pc), .jt_two(jt_two), .jt_call(jt_call), .jt_tgt(jt_tgt),
 	.tw_busy(tw_busy), .pst_ev(pst_ev), .pst_code(pst_code), .pst_st(pst_st),
 	.irq_pending(irq_pending),
 	.adv_dc1(adv_dc1), .adv_dc2(adv_dc2), .adv_ex(adv_ex), .adv_wb(adv_wb),
@@ -475,6 +478,7 @@ ap68040_decode #(.LOOP_PRED(LOOP_PRED), .DUAL(DUAL), .S1_LDTK(S1_LDTK)) dec (
 	.rq_n(rq_n), .rq0(rq0), .rq1(rq1), .rq_pop(rq_pop), .rq_pop_e(rq_pop_e),
 	.bht_we(bht_we), .bht_wa(bht_wa), .bht_dis(bht_dis),
 	.lp_we(lp_we), .lp_wa(lp_wa), .lp_tk(lp_tk), .lp_mp(lp_mp),
+	.jt_we(jt_we), .jt_pc(jt_pc), .jt_two(jt_two), .jt_call(jt_call), .jt_tgt(jt_tgt),
 	.btb_we(btb_we), .btb_wi(btb_wi), .btb_wv(btb_wv), .btb_wtag(btb_wtag),
 	.btb_wslot(btb_wslot), .btb_wkind(btb_wkind), .btb_wtgt(btb_wtgt),
 	.ras_o(d_ras), .ras_tp_o(d_ras_tp), .ras_n_o(d_ras_n)

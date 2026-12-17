@@ -74,6 +74,12 @@ module ap68040_decode
 	input  logic [11:0] lp_wa,
 	input  logic        lp_tk,
 	input  logic        lp_mp,          // ... and it was mispredicted
+	// BTB training (from EX): a JMP/JSR through a register, its target
+	input  logic        jt_we,
+	input  logic [31:1] jt_pc,
+	input  logic        jt_two,         // ... two words long
+	input  logic        jt_call,
+	input  logic [31:1] jt_tgt,
 
 	// BTB maintenance (the fetch unit's table)
 	output logic        btb_we,
@@ -304,6 +310,11 @@ wire  [2:0] fp1   = pdx.p1;
 wire        full0 = pdx.x0 && win[fb][8];
 wire        full1 = pdx.x1 && win[fp1][8];
 wire        fast  = pdx.legal && !pdx.slow && !full0 && !full1 && (pdx.tot <= 4'd7);
+// ... and the word that says "full format" is in the queue: before it
+// arrives a stale one would start the slow path for a brief extension (and
+// a BTB flag there costs a refetch and the entry)
+wire        full_in = full0 ? ({1'b0, fb} < qcnt) :
+                      (full1 && pdx.tot <= 4'd7) ? ({1'b0, fp1} < qcnt) : 1'b1;
 
 //--------------------------------------------------------------------------
 // record assembly
@@ -399,6 +410,8 @@ ph_t         nph;
 //  * RTS: an 8-entry return stack, pushed by BSR/JSR records, popped by
 //    RTS records (not repaired after a redirect: a wrong entry only costs
 //    the redirect EX would have made anyway).
+//  * JSR/JMP through a register: the fetch BTB's target, which EX writes
+//    (jt_*) whenever one goes elsewhere; without an entry, not predicted.
 logic  [1:0] bht_q;
 ap68040_lutram #(.AW(8), .DW(2)) bht (
 	.clk(clk), .we(bw_we), .waddr(bw_wa), .wdata(bw_wd), .raddr(qpc[8:1]), .q(bht_q)
@@ -592,7 +605,7 @@ always_comb begin
 				                 win[fp1], win[3'(fp1 + 1)], 16'd0, 16'd0, 16'd0);
 			end
 		end
-		else if ({1'b0, pdx.b} <= qcnt || q_flt) begin
+		else if (({1'b0, pdx.b} <= qcnt && full_in) || q_flt) begin
 			// slow path, first phase: operation word, fixed words, immediate;
 			// the EAs without extension words are complete already
 			nrec.ea0 = mk_ea(pdx.i0, opw[2:0], 4'd0, 3'd0, 32'd0,
@@ -684,6 +697,11 @@ always_comb begin
 			// return stack logic sees UA_JSR
 			jsr_k = (a0.rt == UA_JSR);
 		end
+		else if (a0.rt == UA_JSR || a0.rt == UA_JMP) begin
+			// through a register: the BTB's target if it has one (jr_pred);
+			// bst lets EX train it
+			nrec.bst = fast;
+		end
 		else if (a0.rt == UA_RTS && ras_n != 4'd0) begin
 			ntarget = ras_top;
 			teq     = (ras_top == bt_tgt);
@@ -764,13 +782,18 @@ end
 // target the fetch BTB took (the words after the branch's end came from
 // there) and D1 agrees.  The word is consumed by the first test alone (a
 // D1 redirect empties the queue anyway), off the record's.
+// JMP/JSR through a register: D1 cannot know the target, so it takes the
+// fetch BTB's (what EX resolved last time), which EX verifies
+wire jr_pred = bt_end && fast && (a0.rt == UA_JSR || a0.rt == UA_JMP) && !nrec.pred &&
+               (nrec.exc == 8'd0);
+wire bt_ok   = jr_pred || (nrec.pred && teq);          // the BTB's branch is D1's
 wire [2:0] c_at = pd0.tot[2:0];
 wire c_cons = DUAL && (ph == PH_IDLE) && pd0.legal && fast &&
               (pd0.tot <= 4'd6) && (pd0.tot < qcnt) && (nrec.exc == 8'd0) &&
               win_s1[c_at] && !win_flt[c_at] && !win_bt[c_at] && (!bt_any || bt_end);
 s1_t c_s1;
 always_comb c_s1 = s1_dec(win[c_at]);
-wire c_ok = c_cons && (bt_end ? (nrec.pred && teq) : !nrec.pred) && (S1_LDTK || !bt_end || !c_s1.ld);
+wire c_ok = c_cons && (bt_end ? bt_ok : !nrec.pred) && (S1_LDTK || !bt_end || !c_s1.ld);
 // the record as it enters the FIFO: refetched at WB if a flag was inside
 // the instruction (now, or in an earlier part)
 dinst_t nrec_q;
@@ -780,6 +803,10 @@ always_comb begin
 	nrec_q.c_opw = win[c_at];
 	nrec_q.c_tk  = bt_end;
 	if (jsr_k && nrec.exc == 8'd0) nrec_q.rt = UA_JSR_K;
+	if (jr_pred) begin
+		nrec_q.pred   = 1'b1;
+		nrec_q.target = bt_tgt;
+	end
 	if (fpg && nrec.exc == 8'd0) nrec_q.rt = fpu_k(nrec.ext1, nrec.ea0.m, nrec.rt);
 	nrec_q.ras.v  = 1'b1;
 	nrec_q.ras.tp = ras_tp;
@@ -888,6 +915,11 @@ end
 assign consume   = fire ? (use_n[2:0] + {2'd0, c_cons}) : 3'd0;
 assign consume_t = fire && c_cons && bt_end;
 
+// the last word of the JMP/JSR EX trains the BTB with (one or two words)
+logic        jt_q, jt_two_q, jt_call_q;
+logic [31:1] jt_pc_q, jt_tgt_q;
+wire  [31:1] jt_last = jt_pc_q + {30'd0, jt_two_q};
+
 always_ff @(posedge clk) begin
 	if (!nreset) begin
 		rq_n       <= 2'd0;
@@ -908,6 +940,7 @@ always_ff @(posedge clk) begin
 		btb_wslot  <= 1'b0;
 		btb_wkind  <= '0;
 		btb_wtgt   <= '0;
+		jt_q       <= 1'b0;
 		part_bt    <= 1'b0;
 		bt_hold    <= 1'b0;
 		part_call  <= 1'b0;
@@ -919,7 +952,20 @@ always_ff @(posedge clk) begin
 	else begin
 		d_redir_v  <= 1'b0;
 		hold_redir <= d_redir_v;
-		btb_we     <= 1'b0;
+		// EX's training; D1's own writes below come first (they cannot meet:
+		// the redirect that comes with it has emptied D1)
+		jt_q       <= nreset && jt_we;
+		jt_two_q   <= jt_two;
+		jt_call_q  <= jt_call;
+		jt_pc_q    <= jt_pc;
+		jt_tgt_q   <= jt_tgt;
+		btb_we     <= jt_q;
+		btb_wv     <= 1'b1;
+		btb_wi     <= jt_last[BTB_AW+1:2];
+		btb_wtag   <= jt_last[31:BTB_AW+2];
+		btb_wslot  <= jt_last[1];
+		btb_wkind  <= {1'b0, jt_call_q};
+		btb_wtgt   <= jt_tgt_q;
 
 		if (bt_restart && fire) begin
 			// a flagged word inside an instruction: drop the entry (the
@@ -990,7 +1036,7 @@ always_ff @(posedge clk) begin
 			end
 			if (push && ph == PH_IDLE && bt_end) begin
 				// the fetch already took this branch: fine if D1 agrees
-				if (!(nrec.pred && teq)) begin
+				if (!bt_ok) begin
 					d_redir_v  <= 1'b1;
 					d_redir_pc <= nrec.pred ? ntarget : nrec_npc;
 					// (a loop exit keeps the entry: the next pass takes it)

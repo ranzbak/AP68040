@@ -69,6 +69,7 @@
 //   $F2E0 long  (read) split copyback stores whose second line a snoop    //
 //               took between the two parts (the DMU's fallback)          //
 //   $F2E4 long  (read) Bcc/DBcc mispredicted in EX (write 0 clears)      //
+//   $F2B8 long  (read) JMP/JSR (An).. and RTS mispredicted in EX (the same) //
 //   $F2E8 long  (read) the core's options: bit 0 the loop exit predictor  //
 //               (t_loops checks its predictions only when it is there),   //
 //               bit 1 RST_ICINV (t_xinv)                                   //
@@ -799,6 +800,11 @@ always_ff @(posedge clk) begin
 	if (rsti_n && dut.be.adv_ex && dut.be.ex_mispred && dut.be.ex_bdb && !dut.be.flush &&
 	    !dut.be.kill_now)
 		mem.mem[16'hF2E4 >> 2] <= mem.mem[16'hF2E4 >> 2] + 32'd1;
+	// the same for the transfers to a computed address: JMP and JSR
+	// through a register, RTS (t_ijump); not an exception routine's
+	if (rsti_n && dut.be.adv_ex && dut.be.ex_mispred && !dut.be.ex_u.exr && !dut.be.flush &&
+	    !dut.be.kill_now && (dut.be.ex_u.br == 3'd3 || dut.be.ex_u.br == 3'd4 || dut.be.ex_u.br == 3'd5))
+		mem.mem[16'hF2B8 >> 2] <= mem.mem[16'hF2B8 >> 2] + 32'd1;
 	// kills (a redirect or exception) landing while the DMU's engine sits
 	// in E_S_START frozen by a snoop: the coincidence t_snkill needs
 	if (rsti_n && dut.be.kill_now && dut.dmu.sn_frz && dut.dmu.sim_es_s)

@@ -94,6 +94,13 @@ module ap68040_backend
 	output logic [11:0] lp_wa,
 	output logic        lp_tk,
 	output logic        lp_mp,
+	// the fetch BTB's training from EX: a JMP/JSR through a register went
+	// to jt_tgt (its address and whether it is two words long)
+	output logic        jt_we,
+	output logic [31:1] jt_pc,
+	output logic        jt_two,
+	output logic        jt_call,
+	output logic [31:1] jt_tgt,
 	output logic        dm_noalloc,     // exception stacking / vector fetch
 	output logic        dm_pastc,       // the level-7 vector fetch: read past the cache
 	output logic  [1:0] dm_ack,         // acknowledge cycle: 1 IACK, 2 BKPT
@@ -667,6 +674,18 @@ always_ff @(posedge clk) begin
 	lp_mp   <= ex_mispred;
 end
 assign lp_we = lp_we_q && !flush;
+// JMP and JSR through a register (bst: a form D1 takes a prediction for):
+// a mispredicted one gives the fetch BTB the target it went to
+logic       jt_we_q;
+always_ff @(posedge clk) begin
+	jt_we_q <= nreset && adv_ex && ex_mispred && ex_u.bst && !ex_target[0] &&
+	           (ex_u.br == BR_EA || ex_u.br == BR_B);
+	jt_pc   <= ex_u.pc[31:1];
+	jt_two  <= ex_u.ilen[1];
+	jt_call <= (ex_u.br == BR_B);
+	jt_tgt  <= ex_target[31:1];
+end
+assign jt_we = jt_we_q && !flush;
 assign dm_noalloc = (ag_u.mfc == MFC_SUP) && !ag_m1;
 // A level-7 interrupt's handler fetch (the routine's last uop: the vector
 // read, cond 15, a branch to the loaded address) reads past the data
